@@ -1,13 +1,49 @@
+import math
 import unicodedata
 from collections import Counter
+from itertools import combinations
 
 from fastapi import FastAPI
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 app = FastAPI(title="Business Logic Service", version="0.1.0")
 
+
+# ---------- Costanti di dominio ----------
+
 # Ingredienti che consideriamo sempre disponibili in casa
 BASICS = {"ice", "water", "salt", "sugar"}
+
+# Freschi e guarnizioni: costo trascurabile, NON consumano il budget di bottiglie
+FRESH = {
+    "lime", "lime juice", "lime peel", "lemon", "lemon juice", "lemon peel",
+    "orange", "orange peel", "mint", "basil", "cucumber", "ginger",
+    "egg", "egg white", "egg yolk", "cherry", "cherries", "maraschino cherry",
+    "olive", "olives", "strawberries", "blackberries", "blueberries",
+    "raspberries", "apple", "banana", "kiwi", "peach", "pear", "grapes",
+    "milk", "cream", "half-and-half", "sugar syrup", "simple syrup",
+}
+
+# Parole chiave per stimare il profilo di gusto di una ricetta
+BITTER_WORDS = ["campari", "aperol", "bitters", "vermouth", "amaro", "fernet",
+                "cynar", "tonic", "grapefruit", "absinthe", "chartreuse", "suze"]
+FRESH_WORDS = ["lime", "lemon", "mint", "cucumber", "soda", "tonic",
+               "ginger beer", "ginger ale", "grapefruit", "basil", "orange juice"]
+SWEET_WORDS = ["syrup", "grenadine", "liqueur", "triple sec", "amaretto", "kahlua",
+               "cream", "cola", "pineapple", "cranberry", "orange juice", "honey",
+               "schnapps", "curacao", "baileys", "cordial", "peach", "cherry",
+               "coconut", "sugar", "apricot", "creme de", "maraschino", "galliano"]
+SPIRITS = {"vodka", "gin", "rum", "whiskey", "whisky", "bourbon", "scotch",
+           "tequila", "mezcal", "brandy", "cognac", "rye", "absinthe", "pisco",
+           "cachaca", "grappa"}
+
+TASTES = {"bitter", "fresh", "sweet", "strong", "low-sugar"}
+
+DRINKS_PER_GUEST = 2.5
+MAX_CANDIDATE_BOTTLES = 20  # limita l'esplosione combinatoria
+
+
+# ---------- Utility ----------
 
 
 def normalize(name: str) -> str:
@@ -15,6 +51,27 @@ def normalize(name: str) -> str:
     no_accents = "".join(c for c in decomposed if not unicodedata.combining(c))
     return " ".join(no_accents.casefold().split())
 
+def taste_profile(keys: list[str], sugar_data: dict[str, float] | None = None) -> dict[str, float]:
+    """Stima il gusto di una ricetta, ogni valore tra 0 e 1."""
+
+    def hits(words: list[str]) -> int:
+        return sum(1 for k in keys if any(w in k for w in words))
+
+    spirits = sum(1 for k in keys if any(t in SPIRITS for t in k.split()))
+    sweet = min(1.0, hits(SWEET_WORDS) / 2)
+    if sugar_data:  # dati reali (grammi di zucchero per ingrediente), se disponibili
+        sweet = min(1.0, sum(sugar_data.get(k, 0.0) for k in keys) / 30)
+
+    return {
+        "bitter": min(1.0, float(hits(BITTER_WORDS))),
+        "fresh": min(1.0, hits(FRESH_WORDS) / 2),
+        "sweet": sweet,
+        "strong": min(1.0, spirits / 2),
+        "low-sugar": 1.0 - sweet,
+    }
+
+
+# ---------- Modelli ----------
 
 class Ingredient(BaseModel):
     name: str
@@ -31,6 +88,17 @@ class SuggestRequest(BaseModel):
     inventory: list[str]
     recipes: list[Recipe]
 
+
+class PartyRequest(BaseModel):
+    guests: int = Field(ge=1, le=200)
+    max_bottles: int = Field(default=2, ge=0, le=4)
+    inventory: list[str]
+    preferences: list[str] = []
+    recipes: list[Recipe]
+    sugar_data: dict[str, float] | None = None  # opzionale: per futuro Open Food Facts
+
+
+# ---------- Endpoint ----------
 
 @app.get("/health")
 def health():
@@ -67,4 +135,72 @@ def suggest(req: SuggestRequest):
         "ready": sorted(ready, key=lambda r: r["name"]),
         "one_missing": sorted(one_missing, key=lambda r: r["name"]),
         "shopping_tips": shopping_tips,
+    }
+
+
+@app.post("/party")
+def party(req: PartyRequest):
+    owned = {normalize(n) for n in req.inventory} | BASICS
+    prefs = [p for p in req.preferences if p in TASTES]
+
+    total_drinks = math.ceil(req.guests * DRINKS_PER_GUEST)
+    menu_size = min(total_drinks, max(3, min(6, math.ceil(req.guests / 2))))
+
+    # 1. Per ogni ricetta: bottiglie da comprare, freschi da comprare, punteggio
+    names: dict[str, str] = {}
+    options = []
+    for recipe in req.recipes:
+        if not recipe.ingredients:
+            continue
+        for ing in recipe.ingredients:
+            names[ing.key] = ing.name
+
+        missing = [i.key for i in recipe.ingredients if i.key not in owned]
+        bottles = frozenset(k for k in missing if k not in FRESH)
+        fresh = frozenset(k for k in missing if k in FRESH)
+        if len(bottles) > req.max_bottles:
+            continue  # impossibile anche usando tutto il budget
+
+        profile = taste_profile([i.key for i in recipe.ingredients], req.sugar_data)
+        score = sum(profile[p] for p in prefs) / len(prefs) if prefs else 0.5
+        options.append({"id": recipe.id, "name": recipe.name,
+                        "bottles": bottles, "fresh": fresh, "score": score})
+
+    # 2. Bottiglie candidate: solo quelle che compaiono in ricette realizzabili
+    counts = Counter(b for o in options for b in o["bottles"])
+    candidates = [k for k, _ in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+    candidates = candidates[:MAX_CANDIDATE_BOTTLES]
+
+    # 3. Ottimizzazione: provo tutte le combinazioni, dalla più piccola
+    best_total, best_menu = -1.0, []
+    for size in range(0, min(req.max_bottles, len(candidates)) + 1):
+        for combo in combinations(candidates, size):
+            chosen = set(combo)
+            makeable = [o for o in options if o["bottles"] <= chosen]
+            menu = sorted(makeable, key=lambda o: (-o["score"], o["name"]))[:menu_size]
+            total = sum(o["score"] for o in menu)
+            if total > best_total + 1e-9:  # strettamente migliore: a parità vince il budget minore
+                best_total, best_menu = total, menu
+
+    # 4. Porzioni e liste della spesa
+    menu_out = []
+    if best_menu:
+        base, extra = divmod(total_drinks, len(best_menu))
+        for idx, o in enumerate(best_menu):
+            menu_out.append({
+                "id": o["id"],
+                "name": o["name"],
+                "servings": base + (1 if idx < extra else 0),
+                "score": round(o["score"], 2),
+                "bottles_to_buy": sorted(names[k] for k in o["bottles"]),
+                "fresh_to_buy": sorted(names[k] for k in o["fresh"]),
+            })
+
+    return {
+        "guests": req.guests,
+        "total_drinks": total_drinks,
+        "preferences_used": prefs,
+        "bottles_to_buy": sorted({names[k] for o in best_menu for k in o["bottles"]}),
+        "fresh_to_buy": sorted({names[k] for o in best_menu for k in o["fresh"]}),
+        "menu": menu_out,
     }
