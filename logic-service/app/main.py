@@ -70,6 +70,26 @@ def taste_profile(keys: list[str], sugar_data: dict[str, float] | None = None) -
         "low-sugar": 1.0 - sweet,
     }
 
+def similarity(a: frozenset, b: frozenset) -> float:
+    """Somiglianza di Jaccard tra due insiemi di ingredienti: 0 = diversi, 1 = identici."""
+    union = a | b
+    return len(a & b) / len(union) if union else 0.0
+
+
+def pick_menu(makeable: list[dict], size: int) -> list[dict]:
+    """Sceglie `size` cocktail bilanciando punteggio e varietà (selezione greedy)."""
+    pool = sorted(makeable, key=lambda o: (-o["score"], o["name"]))
+    menu: list[dict] = []
+    while pool and len(menu) < size:
+        best = max(
+            pool,
+            key=lambda o: o["score"]
+            - DIVERSITY_WEIGHT * max((similarity(o["keys"], m["keys"]) for m in menu), default=0.0),
+        )
+        menu.append(best)
+        pool.remove(best)
+    return menu
+
 
 # ---------- Modelli ----------
 
@@ -164,23 +184,27 @@ def party(req: PartyRequest):
         profile = taste_profile([i.key for i in recipe.ingredients], req.sugar_data)
         score = sum(profile[p] for p in prefs) / len(prefs) if prefs else 0.5
         options.append({"id": recipe.id, "name": recipe.name,
-                        "bottles": bottles, "fresh": fresh, "score": score})
+                        "bottles": bottles, "fresh": fresh, "score": score,
+                        "keys": frozenset(i.key for i in recipe.ingredients) - BASICS})
 
     # 2. Bottiglie candidate: solo quelle che compaiono in ricette realizzabili
     counts = Counter(b for o in options for b in o["bottles"])
     candidates = [k for k, _ in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
     candidates = candidates[:MAX_CANDIDATE_BOTTLES]
 
-    # 3. Ottimizzazione: provo tutte le combinazioni, dalla più piccola
-    best_total, best_menu = -1.0, []
+        # 3. Ottimizzazione: scelgo le bottiglie provando tutte le combinazioni, dalla più piccola
+    best_total, best_combo = -1.0, set()
     for size in range(0, min(req.max_bottles, len(candidates)) + 1):
         for combo in combinations(candidates, size):
             chosen = set(combo)
             makeable = [o for o in options if o["bottles"] <= chosen]
-            menu = sorted(makeable, key=lambda o: (-o["score"], o["name"]))[:menu_size]
-            total = sum(o["score"] for o in menu)
+            top = sorted(makeable, key=lambda o: (-o["score"], o["name"]))[:menu_size]
+            total = sum(o["score"] for o in top)
             if total > best_total + 1e-9:  # strettamente migliore: a parità vince il budget minore
-                best_total, best_menu = total, menu
+                best_total, best_combo = total, chosen
+
+    # Con le bottiglie scelte, compongo il menu finale privilegiando la varietà
+    best_menu = pick_menu([o for o in options if o["bottles"] <= best_combo], menu_size)
 
     # 4. Porzioni e liste della spesa
     menu_out = []
