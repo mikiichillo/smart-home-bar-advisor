@@ -43,6 +43,7 @@ To run the project locally, make sure you have installed:
 ## Installation and Setup
 
 1. Environment Configuration
+
 Clone the repository and create the .env file from the provided template:
     ```bash
     git clone https://github.com/mikiichillo/smart-home-bar-advisor.git
@@ -51,6 +52,7 @@ Clone the repository and create the .env file from the provided template:
     ```
 
 2. Start the Microservices
+
 Build and start all containers in the background using Docker Compose:
     ```bash
     docker compose up --build -d
@@ -61,6 +63,7 @@ Build and start all containers in the background using Docker Compose:
     ```
 
 3. Run the CLI Client
+
 Navigate to the ```cli``` directory, activate a virtual environment, install the dependencies, and launch the client:
     ```bash
     cd cli
