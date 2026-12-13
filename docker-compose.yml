@@ -1,0 +1,74 @@
+# Avvio:        docker compose up --build
+# Con Ollama:   docker compose --profile llm up --build
+#
+# Solo il Process-Centric Service (:8004) è pubblicato: è l'unico punto d'ingresso.
+# Gli altri servizi sono raggiungibili solo dalla rete interna di Docker.
+# Per lo sviluppo, docker-compose.override.yml espone anche 8001-8003.
+
+x-healthcheck: &healthcheck
+  interval: 10s
+  timeout: 3s
+  retries: 5
+  start_period: 5s
+
+services:
+  adapter-service:
+    build: ./adapter-service
+    environment:
+      COCKTAILDB_URL: ${COCKTAILDB_URL:-https://www.thecocktaildb.com/api/json/v1/1}
+      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8001/health')"]
+
+  data-service:
+    build: ./data-service
+    environment:
+      DB_PATH: /data/bar.db
+      DATA_USER: ${DATA_USER:-data}
+      DATA_PASSWORD: ${DATA_PASSWORD:-changeme}
+    volumes:
+      - bar_data:/data
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8002/health')"]
+
+  logic-service:
+    build: ./logic-service
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8003/health')"]
+
+  process-service:
+    build: ./process-service
+    ports:
+      - "8004:8004"
+    environment:
+      ADAPTER_URL: http://adapter-service:8001
+      DATA_URL: http://data-service:8002
+      LOGIC_URL: http://logic-service:8003
+      API_USER: ${API_USER:-admin}
+      API_PASSWORD: ${API_PASSWORD:-changeme}
+      DATA_USER: ${DATA_USER:-data}
+      DATA_PASSWORD: ${DATA_PASSWORD:-changeme}
+    depends_on:
+      adapter-service:
+        condition: service_healthy
+      data-service:
+        condition: service_healthy
+      logic-service:
+        condition: service_healthy
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8004/health')"]
+
+  # LLM locale opzionale (profilo "llm"): il resto del sistema funziona anche senza
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["llm"]
+    volumes:
+      - ollama_data:/root/.ollama
+
+volumes:
+  bar_data:
+  ollama_data:

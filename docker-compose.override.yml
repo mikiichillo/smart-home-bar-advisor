@@ -1,0 +1,12 @@
+# Caricato automaticamente da "docker compose up": espone i servizi interni per lo sviluppo
+# (utile per aprire http://localhost:800X/docs). Per la demo: docker compose -f docker-compose.yml up
+services:
+  adapter-service:
+    ports:
+      - "8001:8001"
+  data-service:
+    ports:
+      - "8002:8002"
+  logic-service:
+    ports:
+      - "8003:8003"
