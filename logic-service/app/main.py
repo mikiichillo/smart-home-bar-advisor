@@ -41,6 +41,7 @@ TASTES = {"bitter", "fresh", "sweet", "strong", "low-sugar"}
 
 DRINKS_PER_GUEST = 2.5
 MAX_CANDIDATE_BOTTLES = 20  # limita l'esplosione combinatoria
+DIVERSITY_WEIGHT = 0.5      # quanto pesa la somiglianza con i cocktail già scelti
 
 
 # ---------- Utility ----------
