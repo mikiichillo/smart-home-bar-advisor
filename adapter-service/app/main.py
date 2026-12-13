@@ -4,6 +4,7 @@ import unicodedata
 
 import httpx
 from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
 
 app = FastAPI(title="Adapter Service", version="0.1.0")
 
@@ -94,6 +95,10 @@ async def fetch_cocktails() -> list[dict]:
     return _cocktails_cache
 
 
+class NamesIn(BaseModel):
+    names: list[str]
+
+
 @app.get("/health")
 def health():
     return {"service": "adapter", "status": "ok"}
@@ -105,6 +110,20 @@ async def list_ingredients(q: str | None = None):
     if q:
         names = [n for n in names if q.lower() in n.lower()]
     return {"count": len(names), "ingredients": names}
+
+
+@app.post("/ingredients/validate")
+async def validate_ingredients(body: NamesIn):
+    """Separa i nomi presenti nel catalogo (con il nome ufficiale) da quelli inesistenti."""
+    catalog = {normalize(n): n for n in await fetch_ingredients()}
+    valid, invalid = [], []
+    for raw in body.names:
+        canonical = catalog.get(normalize(raw))
+        if canonical:
+            valid.append(canonical)
+        else:
+            invalid.append(raw)
+    return {"valid": list(dict.fromkeys(valid)), "invalid": invalid}
 
 
 @app.get("/cocktails")
