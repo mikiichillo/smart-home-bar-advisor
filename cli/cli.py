@@ -3,6 +3,7 @@
 Client sottile: traduce i comandi in chiamate REST al Process-Centric Service (:8004).
 """
 import cmd
+import inspect
 import os
 import shutil
 from urllib.parse import quote
@@ -12,6 +13,8 @@ import requests
 BASE_URL = os.getenv("API_URL", "http://localhost:8004")
 AUTH = (os.getenv("API_USER", "admin"), os.getenv("API_PASSWORD", "changeme"))
 TIMEOUT = 60  # la prima richiesta può essere lenta: l'Adapter scarica il catalogo
+# ordine in cui i comandi compaiono in 'help'
+COMMAND_ORDER = ["inventory", "add", "remove", "ingredients", "prefs", "suggest", "party", "ask", "user", "status", "help", "exit"]
 
 
 # ---------- Utility di stampa ----------
@@ -261,6 +264,33 @@ class Mixologist(cmd.Cmd):
     do_quit = do_exit
     do_EOF = do_exit
 
+    # ----- Help -----
+
+    def do_help(self, arg):
+        """help [comando] - mostra l'elenco dei comandi, o i dettagli di uno"""
+        arg = arg.strip()
+        if arg:
+            func = getattr(self, "do_" + arg, None)
+            if func is None:
+                print(f"Comando sconosciuto: {arg}")
+            else:
+                print(inspect.cleandoc(func.__doc__ or "Nessuna descrizione."))
+            return
+
+        names = [n[3:] for n in self.get_names() if n.startswith("do_")]
+        names.sort(key=lambda n: (COMMAND_ORDER.index(n) if n in COMMAND_ORDER else len(COMMAND_ORDER), n))
+
+        rows = []
+        for name in names:
+            first_line = (getattr(self, "do_" + name).__doc__ or "").strip().splitlines()[0]
+            usage, _, description = first_line.partition(" - ")
+            rows.append((usage or name, description))
+
+        width = max(len(usage) for usage, _ in rows) + 3
+        print("\nComandi disponibili:\n")
+        for usage, description in rows:
+            print(f"  {usage.ljust(width)}{description}")
+        print("\nScrivi 'help <comando>' per i dettagli.\n")
 
 if __name__ == "__main__":
     try:
