@@ -16,7 +16,10 @@ services:
     build: ./adapter-service
     environment:
       COCKTAILDB_URL: ${COCKTAILDB_URL:-https://www.thecocktaildb.com/api/json/v1/1}
-      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3.5:4b}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     healthcheck:
       <<: *healthcheck
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8001/health')"]
