@@ -4,6 +4,7 @@ Client sottile: traduce i comandi in chiamate REST al Process-Centric Service (:
 """
 import cmd
 import inspect
+import json
 import os
 import shutil
 from urllib.parse import quote
@@ -12,9 +13,12 @@ import requests
 
 BASE_URL = os.getenv("API_URL", "http://localhost:8004")
 AUTH = (os.getenv("API_USER", "admin"), os.getenv("API_PASSWORD", "changeme"))
-TIMEOUT = 60  # la prima richiesta può essere lenta: l'Adapter scarica il catalogo
+
 # ordine in cui i comandi compaiono in 'help'
 COMMAND_ORDER = ["inventory", "add", "remove", "ingredients", "prefs", "suggest", "party", "ask", "user", "status", "help", "exit"]
+
+TIMEOUT = 60  # la prima richiesta può essere lenta: l'Adapter scarica il catalogo
+ASK_TIMEOUT = 180  # 'ask' include anche il caricamento del modello LLM
 
 
 # ---------- Utility di stampa ----------
@@ -56,6 +60,22 @@ def describe_error(response: requests.Response) -> str:
     return str(detail) if detail else f"Errore {response.status_code}"
 
 
+def describe_request(understood: dict) -> str:
+    """Riassume in una frase la richiesta che l'LLM ha estratto dal testo."""
+    intent = understood["intent"]
+    prefs = ", ".join(understood["preferences"])
+    if intent == "party":
+        text = f"festa per {understood['guests']} ospiti, al massimo {understood['max_bottles']} bottiglie da comprare"
+        return text + (f", gusti: {prefs}" if prefs else "")
+    if intent == "suggest":
+        return "cosa preparare adesso e cosa comprare"
+    if intent == "add":
+        return "aggiungere all'inventario: " + ", ".join(understood["ingredients"])
+    if intent == "set_preferences":
+        return f"impostare i gusti: {prefs}"
+    return intent
+
+
 # ---------- Shell ----------
 
 class Mixologist(cmd.Cmd):
@@ -73,13 +93,39 @@ class Mixologist(cmd.Cmd):
         # nasconde dall'elenco di 'help' gli alias interni (restano comunque utilizzabili)
         return [n for n in super().get_names() if n not in ("do_EOF", "do_quit")]
 
+    def do_help(self, arg):
+        """help [comando] - mostra l'elenco dei comandi, o i dettagli di uno"""
+        arg = arg.strip()
+        if arg:
+            func = getattr(self, "do_" + arg, None)
+            if func is None:
+                print(f"Comando sconosciuto: {arg}")
+            else:
+                print(inspect.cleandoc(func.__doc__ or "Nessuna descrizione."))
+            return
+
+        names = [n[3:] for n in self.get_names() if n.startswith("do_")]
+        names.sort(key=lambda n: (COMMAND_ORDER.index(n) if n in COMMAND_ORDER else len(COMMAND_ORDER), n))
+
+        rows = []
+        for name in names:
+            first_line = (getattr(self, "do_" + name).__doc__ or "").strip().splitlines()[0]
+            usage, _, description = first_line.partition(" - ")
+            rows.append((usage or name, description))
+
+        width = max(len(usage) for usage, _ in rows) + 3
+        print("\nComandi disponibili:\n")
+        for usage, description in rows:
+            print(f"  {usage.ljust(width)}{description}")
+        print("\nScrivi 'help <comando>' per i dettagli.\n")
+
     def emptyline(self) -> bool:
         return False  # di default cmd ripete l'ultimo comando: qui non fa nulla
 
-    def api(self, method: str, path: str, **kwargs):
+    def api(self, method: str, path: str, timeout: int = TIMEOUT, **kwargs):
         """Chiama il Process-Centric Service. Restituisce il JSON, oppure None se c'è stato un errore."""
         try:
-            response = requests.request(method, f"{BASE_URL}{path}", auth=AUTH, timeout=TIMEOUT, **kwargs)
+            response = requests.request(method, f"{BASE_URL}{path}", auth=AUTH, timeout=timeout, **kwargs)
         except requests.ConnectionError:
             print(f"Errore: impossibile contattare il sistema su {BASE_URL}. È acceso?")
             return None
@@ -98,37 +144,9 @@ class Mixologist(cmd.Cmd):
     def _uid(self) -> str:
         return quote(self.user_id, safe="")
 
-    # ----- Stato -----
+    # ----- Stampa dei risultati (condivisa tra i comandi e 'ask') -----
 
-    def do_status(self, _):
-        """status - verifica che tutti i servizi siano raggiungibili"""
-        if self.api("GET", "/status") is not None:
-            print("Tutti i servizi rispondono.")
-
-    # ----- Inventario -----
-
-    def do_inventory(self, _):
-        """inventory - mostra gli ingredienti salvati nel tuo mobile bar"""
-        data = self.api("GET", f"/users/{self._uid()}/inventory")
-        if data is None:
-            return
-        items = data["ingredients"]
-        if not items:
-            print("L'inventario è vuoto. Usa 'add <ingrediente> ...' per aggiungere bottiglie.")
-            return
-        print(f"Inventario di '{self.user_id}' ({len(items)}):")
-        print_columns(items)
-
-    def do_add(self, arg):
-        """add <ing1>, <ing2> ... - aggiunge ingredienti (separati da virgola) validandoli sul catalogo
-        Esempi:  add gin   |   add gin, lime juice, campari"""
-        names = split_names(arg)
-        if not names:
-            print("Uso: add <ingrediente>[, <ingrediente> ...]")
-            return
-        data = self.api("POST", f"/users/{self._uid()}/inventory", json={"ingredients": names})
-        if data is None:
-            return
+    def _print_add(self, data: dict) -> None:
         if data["added"]:
             print("Aggiunti:        " + ", ".join(data["added"]))
         if data["already_present"]:
@@ -137,51 +155,11 @@ class Mixologist(cmd.Cmd):
             print("Non riconosciuti: " + ", ".join(data["ignored"])
                   + "   (usa 'ingredients <filtro>' per cercare il nome giusto)")
 
-    def do_remove(self, arg):
-        """remove <ingrediente> - rimuove un ingrediente terminato  (es. remove lime juice)"""
-        name = arg.strip()
-        if not name:
-            print("Uso: remove <ingrediente>")
-            return
-        data = self.api("DELETE", f"/users/{self._uid()}/inventory/{quote(name, safe='')}")
-        if data is not None:
-            print(f"Rimosso: {data['removed']}")
+    def _print_prefs(self, data: dict) -> None:
+        current = data["preferences"]
+        print("Gusti: " + (", ".join(current) if current else "nessuno impostato"))
 
-    def do_ingredients(self, arg):
-        """ingredients [filtro] - elenca (o cerca) gli ingredienti riconosciuti dal sistema"""
-        q = arg.strip()
-        data = self.api("GET", "/ingredients", params={"q": q} if q else None)
-        if data is None:
-            return
-        if data["count"] == 0:
-            print(f"Nessun ingrediente corrisponde a '{q}'.")
-            return
-        print(f"{data['count']} ingredienti" + (f" contenenti '{q}'" if q else "") + ":")
-        print_columns(data["ingredients"])
-
-    # ----- Preferenze -----
-
-    def do_prefs(self, arg):
-        """prefs [gusti...] - mostra o imposta i gusti: bitter fresh sweet strong low-sugar
-        Esempi:  prefs fresh low-sugar   |   prefs none (cancella tutto)"""
-        words = arg.lower().replace(",", " ").split()
-        if not words:
-            data = self.api("GET", f"/users/{self._uid()}/preferences")
-        else:
-            prefs = [] if words == ["none"] else words
-            data = self.api("PUT", f"/users/{self._uid()}/preferences", json={"preferences": prefs})
-        if data is not None:
-            current = data["preferences"]
-            print("Gusti: " + (", ".join(current) if current else "nessuno impostato"))
-
-    # ----- Raccomandazioni -----
-
-    def do_suggest(self, _):
-        """suggest - cocktail pronti, a un ingrediente di distanza e migliori acquisti"""
-        data = self.api("GET", f"/users/{self._uid()}/suggest")
-        if data is None:
-            return
-
+    def _print_suggest(self, data: dict) -> None:
         print(f"\nPronti da preparare ({len(data['ready'])}):")
         if data["ready"]:
             print_columns([r["name"] for r in data["ready"]])
@@ -199,22 +177,6 @@ class Mixologist(cmd.Cmd):
             for tip in data["shopping_tips"][:8]:
                 print(f"  • {tip['ingredient']}: +{tip['unlocks']}")
         print()
-
-    def do_party(self, arg):
-        """party <ospiti> [max_bottiglie] - menu ottimizzato per una festa  (es. party 8 2)"""
-        parts = arg.split()
-        try:
-            guests = int(parts[0])
-            max_bottles = int(parts[1]) if len(parts) > 1 else 2
-        except (IndexError, ValueError):
-            print("Uso: party <ospiti> [max_bottiglie]   esempio: party 8 2")
-            return
-
-        data = self.api("POST", f"/users/{self._uid()}/party",
-                        json={"guests": guests, "max_bottles": max_bottles})
-        if data is None:
-            return
-        self._print_party(data)
 
     def _print_party(self, data: dict) -> None:
         print(f"\nFesta per {data['guests']} ospiti: circa {data['total_drinks']} drink")
@@ -242,19 +204,156 @@ class Mixologist(cmd.Cmd):
         print("  Freschi:   " + (", ".join(data["fresh_to_buy"]) or "nessuno"))
         print()
 
+    # ----- Stato -----
+
+    def do_status(self, _):
+        """status - verifica che tutti i servizi siano raggiungibili"""
+        if self.api("GET", "/status") is not None:
+            print("Tutti i servizi rispondono.")
+
+    # ----- Inventario -----
+
+    def do_inventory(self, _):
+        """inventory - mostra gli ingredienti salvati nel tuo mobile bar"""
+        data = self.api("GET", f"/users/{self._uid()}/inventory")
+        if data is None:
+            return
+        items = data["ingredients"]
+        if not items:
+            print("L'inventario è vuoto. Usa 'add <ingrediente> ...' per aggiungere bottiglie.")
+            return
+        print(f"Inventario di '{self.user_id}' ({len(items)}):")
+        print_columns(items)
+
+    def do_add(self, arg):
+        """add <ing1>, <ing2> ... - aggiunge ingredienti all'inventario
+
+        Gli ingredienti si separano con la virgola e vengono validati sul catalogo.
+        Esempi:  add gin   |   add gin, lime juice, campari
+        """
+        names = split_names(arg)
+        if not names:
+            print("Uso: add <ingrediente>[, <ingrediente> ...]")
+            return
+        data = self.api("POST", f"/users/{self._uid()}/inventory", json={"ingredients": names})
+        if data is not None:
+            self._print_add(data)
+
+    def do_remove(self, arg):
+        """remove <ingrediente> - rimuove un ingrediente terminato
+
+        Esempio:  remove lime juice
+        """
+        name = arg.strip()
+        if not name:
+            print("Uso: remove <ingrediente>")
+            return
+        data = self.api("DELETE", f"/users/{self._uid()}/inventory/{quote(name, safe='')}")
+        if data is not None:
+            print(f"Rimosso: {data['removed']}")
+
+    def do_ingredients(self, arg):
+        """ingredients [filtro] - elenca (o cerca) gli ingredienti riconosciuti dal sistema"""
+        q = arg.strip()
+        data = self.api("GET", "/ingredients", params={"q": q} if q else None)
+        if data is None:
+            return
+        if data["count"] == 0:
+            print(f"Nessun ingrediente corrisponde a '{q}'.")
+            return
+        print(f"{data['count']} ingredienti" + (f" contenenti '{q}'" if q else "") + ":")
+        print_columns(data["ingredients"])
+
+    # ----- Preferenze -----
+
+    def do_prefs(self, arg):
+        """prefs [gusti...] - mostra o imposta i tuoi gusti
+
+        Gusti validi: bitter, fresh, sweet, strong, low-sugar.
+        Esempi:  prefs fresh low-sugar   |   prefs none (cancella tutto)
+        """
+        words = arg.lower().replace(",", " ").split()
+        if not words:
+            data = self.api("GET", f"/users/{self._uid()}/preferences")
+        else:
+            prefs = [] if words == ["none"] else words
+            data = self.api("PUT", f"/users/{self._uid()}/preferences", json={"preferences": prefs})
+        if data is not None:
+            self._print_prefs(data)
+
+    # ----- Raccomandazioni -----
+
+    def do_suggest(self, _):
+        """suggest - cocktail pronti, a un ingrediente di distanza e migliori acquisti"""
+        data = self.api("GET", f"/users/{self._uid()}/suggest")
+        if data is not None:
+            self._print_suggest(data)
+
+    def do_party(self, arg):
+        """party <ospiti> [max_bottiglie] - menu ottimizzato per una festa
+
+        max_bottiglie è il numero massimo di bottiglie da comprare (default 2).
+        Esempio:  party 8 2
+        """
+        parts = arg.split()
+        try:
+            guests = int(parts[0])
+            max_bottles = int(parts[1]) if len(parts) > 1 else 2
+        except (IndexError, ValueError):
+            print("Uso: party <ospiti> [max_bottiglie]   esempio: party 8 2")
+            return
+
+        data = self.api("POST", f"/users/{self._uid()}/party",
+                        json={"guests": guests, "max_bottles": max_bottles})
+        if data is not None:
+            self._print_party(data)
+
+    # ----- Linguaggio naturale -----
+
+    def do_ask(self, arg):
+        """ask <frase> - richiesta in linguaggio naturale (LLM locale)
+
+        L'LLM traduce la frase in una richiesta strutturata, poi il sistema la esegue.
+        Capisce: feste, cosa preparare/comprare, nuovi ingredienti, gusti.
+        Esempio:  ask Ho 8 amici stasera, ci piacciono drink freschi e poco dolci
+                  e posso prendere al massimo 2 bottiglie
+        """
+        text = arg.strip()
+        if not text:
+            print("Uso: ask <frase>   esempio: ask Ho 8 amici stasera e posso comprare 2 bottiglie")
+            return
+
+        print("Sto interpretando la richiesta (la prima volta può richiedere qualche secondo)...")
+        data = self.api("POST", f"/users/{self._uid()}/ask", timeout=ASK_TIMEOUT, json={"text": text})
+        if data is None:
+            return
+
+        print("\nHo interpretato: " + describe_request(data["understood"]))
+        print("Payload: " + json.dumps(data["understood"], ensure_ascii=False))
+
+        result = data["result"]
+        intent = data["intent"]
+        if intent == "party":
+            self._print_party(result)
+        elif intent == "suggest":
+            self._print_suggest(result)
+        elif intent == "add":
+            self._print_add(result)
+        elif intent == "set_preferences":
+            self._print_prefs(result)
+
     # ----- Utente e uscita -----
 
     def do_user(self, arg):
-        """user [id] - mostra o cambia l'utente corrente (ognuno ha inventario e gusti propri)"""
+        """user [id] - mostra o cambia l'utente corrente
+
+        Ogni utente ha un inventario e dei gusti propri.
+        """
         new_id = arg.strip()
         if new_id:
             self.user_id = new_id
             self._update_prompt()
         print(f"Utente corrente: {self.user_id}")
-
-    def do_ask(self, arg):
-        """ask <frase> - richiesta in linguaggio naturale (LLM locale)"""
-        print("Il comando 'ask' non è ancora disponibile.")
 
     def do_exit(self, _):
         """exit - esce dalla shell"""
@@ -264,33 +363,6 @@ class Mixologist(cmd.Cmd):
     do_quit = do_exit
     do_EOF = do_exit
 
-    # ----- Help -----
-
-    def do_help(self, arg):
-        """help [comando] - mostra l'elenco dei comandi, o i dettagli di uno"""
-        arg = arg.strip()
-        if arg:
-            func = getattr(self, "do_" + arg, None)
-            if func is None:
-                print(f"Comando sconosciuto: {arg}")
-            else:
-                print(inspect.cleandoc(func.__doc__ or "Nessuna descrizione."))
-            return
-
-        names = [n[3:] for n in self.get_names() if n.startswith("do_")]
-        names.sort(key=lambda n: (COMMAND_ORDER.index(n) if n in COMMAND_ORDER else len(COMMAND_ORDER), n))
-
-        rows = []
-        for name in names:
-            first_line = (getattr(self, "do_" + name).__doc__ or "").strip().splitlines()[0]
-            usage, _, description = first_line.partition(" - ")
-            rows.append((usage or name, description))
-
-        width = max(len(usage) for usage, _ in rows) + 3
-        print("\nComandi disponibili:\n")
-        for usage, description in rows:
-            print(f"  {usage.ljust(width)}{description}")
-        print("\nScrivi 'help <comando>' per i dettagli.\n")
 
 if __name__ == "__main__":
     try:
