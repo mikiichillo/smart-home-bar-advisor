@@ -169,7 +169,38 @@ Type `help` for the list of commands, or `help <command>` for details.
 
 ### Example session
 
+```text
+mixologist [default]> add gin, vodka, lime juice, unobtainium
+Aggiunti:        Gin, Vodka, Lime juice
+Non riconosciuti: unobtainium   (usa 'ingredients <filtro>' per cercare il nome giusto)
+
+mixologist [default]> prefs fresh low-sugar
+Gusti: fresh, low-sugar
+
+mixologist [default]> party 8 2
+
+Festa per 8 ospiti: circa 20 drink
+Gusti considerati: fresh, low-sugar
+
+Menu consigliato:
+  1. Dragonfly  x 5
+     da comprare -> bottiglie: Ginger ale | freschi: Lime
+  ...
+
+Lista della spesa
+  Bottiglie: Ginger ale
+  Freschi:   Lemon Peel, Lemon juice, Lime, Lime Juice
+```
+
 ### Natural language
+
+```text
+mixologist [default]> ask Ho 8 amici stasera, ci piacciono drink freschi e poco dolci e posso prendere al massimo 2 bottiglie
+
+Ho interpretato: festa per 8 ospiti, al massimo 2 bottiglie da comprare, gusti: fresh, low-sugar
+Payload: {"intent": "party", "guests": 8, "max_bottles": 2, "preferences": ["fresh", "low-sugar"], "ingredients": []}
+...
+```
 
 ---
 
@@ -188,7 +219,145 @@ The development override (`docker-compose.override.yml`) is loaded automatically
 
 ### Process-Centric Service (public API)
 
+All endpoints except `/health` require HTTP Basic Auth (`API_USER` / `API_PASSWORD`).
 
+| Method | Path | Description | Services involved |
+|---|---|---|---|
+| GET | `/status` | Health of the underlying services | Adapter, Data, Logic |
+| GET | `/ingredients?q=` | Search the ingredient catalogue | Adapter |
+| GET | `/users/{uid}/inventory` | Read the inventory | Data |
+| POST | `/users/{uid}/inventory` | Validate and add ingredients | Adapter, Data |
+| DELETE | `/users/{uid}/inventory/{ingredient}` | Remove an ingredient | Data |
+| GET / PUT | `/users/{uid}/preferences` | Read / set tastes | Data |
+| GET | `/users/{uid}/suggest` | Suggestions | Data, Adapter, Logic |
+| POST | `/users/{uid}/party` | Party menu | Data, Adapter, Logic |
+| POST | `/users/{uid}/ask` | Natural-language request | Adapter (LLM), then one of the above |
+
+Error handling: `401` wrong credentials, `422` invalid or not understood request, `502` a downstream service
+answered with an error, `503` a downstream service is unavailable. `4xx` errors of the underlying services (for
+example `404` when removing a missing ingredient) are forwarded unchanged.
+
+### Internal services
+
+| Service | Endpoints |
+|---|---|
+| Adapter | `GET /ingredients`, `POST /ingredients/validate`, `GET /cocktails`, `POST /nl/parse` |
+| Data | `GET/POST /users/{uid}/inventory`, `DELETE /users/{uid}/inventory/{ingredient}`, `GET/PUT /users/{uid}/preferences` (writes require Basic Auth) |
+| Logic | `POST /suggest`, `POST /party` |
+
+### Examples
+
+**Add ingredients**: `POST /users/michele/inventory`
+
+```json
+{ "ingredients": ["gin", "lime juice", "unobtainium"] }
+```
+
+```json
+{
+  "user_id": "michele",
+  "added": ["Gin", "Lime juice"],
+  "already_present": [],
+  "ignored": ["unobtainium"]
+}
+```
+
+**Party menu**: `POST /users/michele/party`
+
+```json
+{ "guests": 8, "max_bottles": 2 }
+```
+
+```json
+{
+  "guests": 8,
+  "total_drinks": 20,
+  "preferences_used": ["fresh", "low-sugar"],
+  "bottles_to_buy": ["Ginger ale"],
+  "fresh_to_buy": ["Lemon Peel", "Lemon juice", "Lime"],
+  "menu": [
+    {
+      "id": "11320",
+      "name": "Dragonfly",
+      "servings": 5,
+      "score": 1.0,
+      "bottles_to_buy": ["Ginger ale"],
+      "fresh_to_buy": ["Lime"]
+    }
+  ]
+}
+```
+
+(`menu` is truncated to one item here; the real answer contains the whole menu.)
+
+**Natural language**: `POST /users/michele/ask`
+
+```json
+{ "text": "Ho 8 amici stasera, ci piacciono drink freschi e poco dolci e posso prendere al massimo 2 bottiglie" }
+```
+
+```json
+{
+  "intent": "party",
+  "understood": {
+    "intent": "party",
+    "guests": 8,
+    "max_bottles": 2,
+    "preferences": ["fresh", "low-sugar"],
+    "ingredients": []
+  },
+  "result": { "...": "same structure as the party menu above" }
+}
+```
+
+Supported intents: `party`, `suggest`, `add`, `set_preferences`. Anything else is answered with a `422` asking to
+rephrase.
+
+**Business Logic, internal**: `POST /party` takes `guests`, `max_bottles`, `inventory`, `preferences`, `recipes` and an
+optional `sugar_data` field (reserved for future nutrition data).
+
+---
+
+## Configuration
+
+Set in `.env` (see `.env.example`):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `API_USER`, `API_PASSWORD` | `admin` / `changeme` | Credentials of the public API (used by the CLI) |
+| `DATA_USER`, `DATA_PASSWORD` | `data` / `changeme` | Credentials the Process-Centric Service uses to write to the Data Service |
+| `COCKTAILDB_URL` | TheCocktailDB test API | Recipes and ingredient catalogue |
+| `OLLAMA_URL` | `http://host.docker.internal:11434` | Where the Adapter finds Ollama |
+| `OLLAMA_MODEL` | `qwen3.5:4b` | LLM model used by `ask` (any installed Ollama model works) |
+
+The CLI reads `API_URL`, `API_USER`, `API_PASSWORD` and `BAR_USER` (default user) from the environment.
+
+---
+
+## Design Notes
+
+* **Stateless Business Logic.** It knows neither the database nor the external APIs: it receives everything in the
+  request, so it is easy to test and reuse.
+* **Fault tolerance.** The Process-Centric Service turns failures of single nodes into coherent HTTP answers. With
+  Ollama stopped, `ask` reports it while all the other commands keep working.
+* **LLM as a replaceable external service.** Only `ask_ollama` in the Adapter knows about Ollama. Any installed
+  model can be used by changing `OLLAMA_MODEL`, and the output is always validated before use.
+* **Scope.** Nutrition data (sugar and calories from Open Food Facts) was left out of the first version. The
+  `low-sugar` taste uses a static sweetness estimate, and the `sugar_data` field of the party contract is the hook for
+  real data.
+* The proposal was validated by the teaching staff: see [`docs/validation.md`](docs/validation.md).
+
+---
+
+## Troubleshooting
+
+* **Code changes are not picked up.** The code is copied into the images at build time: rebuild with
+  `docker compose up --build -d`.
+* **`port is already allocated`.** Another process uses ports 8001-8004 (for example a locally running `uvicorn`).
+  Stop it, or find it with `lsof -i :8004`.
+* **`ask` says Ollama is unreachable.** Check that the Ollama app is running, that `OLLAMA_URL` in `.env` points to
+  `http://host.docker.internal:11434`, and that the model is installed (`ollama list`).
+* **A service is not `healthy`.** Read its logs: `docker compose logs <service-name>`.
 
 ---
 
