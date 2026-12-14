@@ -1,10 +1,11 @@
 import asyncio
+import json
 import os
 import unicodedata
 
 import httpx
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 app = FastAPI(title="Adapter Service", version="0.1.0")
 
@@ -99,6 +100,113 @@ class NamesIn(BaseModel):
     names: list[str]
 
 
+class TextIn(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+
+
+OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3.5:4b")
+OLLAMA_TIMEOUT = 120.0  # la prima richiesta carica il modello in memoria e può essere lenta
+
+VALID_PREFERENCES = {"bitter", "fresh", "sweet", "strong", "low-sugar"}
+INTENTS = {"party", "suggest", "add", "set_preferences"}
+
+SYSTEM_PROMPT = """You convert a user's request about cocktails (written in Italian or English) into ONE JSON object.
+
+Choose "intent":
+- "party": the user is organising a party or an evening with guests and wants a menu or a shopping list.
+- "suggest": the user asks what cocktails they can make now, or what to buy to make more cocktails.
+- "add": the user says they bought, own or have some bottles or ingredients that should be saved.
+- "set_preferences": the user only states their taste preferences, without organising a party.
+- "unknown": anything else.
+
+Always output ALL these fields:
+- "guests": integer number of people, or null.
+- "max_bottles": maximum number of bottles the user is willing to buy, as an integer (0 if none), or null.
+- "preferences": list that uses ONLY these values: "bitter", "fresh", "sweet", "strong", "low-sugar".
+  Mapping: amaro -> bitter; fresco, freschi, rinfrescante -> fresh; dolce, dolci -> sweet;
+  forte, forti, alcolico -> strong; poco dolce, poco zucchero, senza zucchero -> low-sugar.
+- "ingredients": list of ingredient names in English as used in bars (gin, vodka, light rum, lime juice, campari).
+
+Output only the JSON object, nothing else.
+
+Examples:
+User: Ho 8 amici stasera, ci piacciono drink freschi e poco dolci e posso prendere al massimo 2 bottiglie
+{"intent": "party", "guests": 8, "max_bottles": 2, "preferences": ["fresh", "low-sugar"], "ingredients": []}
+
+User: Cosa posso preparare con quello che ho in casa?
+{"intent": "suggest", "guests": null, "max_bottles": null, "preferences": [], "ingredients": []}
+
+User: Ho appena comprato del gin e del campari
+{"intent": "add", "guests": null, "max_bottles": null, "preferences": [], "ingredients": ["gin", "campari"]}
+
+User: Mi piacciono i cocktail amari e forti
+{"intent": "set_preferences", "guests": null, "max_bottles": null, "preferences": ["bitter", "strong"], "ingredients": []}
+"""
+
+
+async def ask_ollama(text: str) -> dict:
+    """Invia la frase a Ollama e restituisce il JSON grezzo prodotto dal modello ({} se non è JSON)."""
+    payload = {
+        "model": OLLAMA_MODEL,
+        "stream": False,
+        "think": False,          # niente "ragionamento" lungo: qui serve solo estrarre dati
+        "format": "json",        # obbliga il modello a produrre JSON valido
+        "options": {"temperature": 0},
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": text},
+        ],
+    }
+    try:
+        async with httpx.AsyncClient(timeout=OLLAMA_TIMEOUT) as client:
+            response = await client.post(f"{OLLAMA_URL}/api/chat", json=payload)
+            response.raise_for_status()
+        content = response.json()["message"]["content"]
+    except (httpx.ConnectError, httpx.TimeoutException):
+        raise HTTPException(status_code=503, detail="Ollama non raggiungibile: l'app è avviata?")
+    except (httpx.HTTPError, KeyError, ValueError):
+        raise HTTPException(status_code=502, detail="Risposta non valida da Ollama (modello installato?)")
+
+    try:
+        raw = json.loads(content)
+    except ValueError:
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def to_int(value) -> int | None:
+    try:
+        return int(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def sanitize_intent(raw: dict) -> dict:
+    """Non ci fidiamo del modello: controlla e ripulisce ogni campo prima di usarlo."""
+    empty = {"intent": "unknown", "guests": None, "max_bottles": None, "preferences": [], "ingredients": []}
+    intent = raw.get("intent")
+    if intent not in INTENTS:
+        return empty
+
+    guests = to_int(raw.get("guests"))
+    if guests is not None and not 1 <= guests <= 200:
+        guests = None
+
+    max_bottles = to_int(raw.get("max_bottles"))
+    if max_bottles is not None:
+        max_bottles = max(0, min(4, max_bottles))
+
+    prefs_raw = raw.get("preferences") if isinstance(raw.get("preferences"), list) else []
+    preferences = [p for p in dict.fromkeys(x.strip().lower() for x in prefs_raw if isinstance(x, str)) if p in VALID_PREFERENCES]
+
+    ing_raw = raw.get("ingredients") if isinstance(raw.get("ingredients"), list) else []
+    ingredients = list(dict.fromkeys(x.strip() for x in ing_raw if isinstance(x, str) and x.strip()))[:20]
+
+    return {"intent": intent, "guests": guests, "max_bottles": max_bottles,
+            "preferences": preferences, "ingredients": ingredients}
+
+
 @app.get("/health")
 def health():
     return {"service": "adapter", "status": "ok"}
@@ -124,6 +232,12 @@ async def validate_ingredients(body: NamesIn):
         else:
             invalid.append(raw)
     return {"valid": list(dict.fromkeys(valid)), "invalid": invalid}
+
+
+@app.post("/nl/parse")
+async def nl_parse(body: TextIn):
+    """Traduce una frase in linguaggio naturale in una richiesta strutturata (via Ollama)."""
+    return sanitize_intent(await ask_ollama(body.text))
 
 
 @app.get("/cocktails")

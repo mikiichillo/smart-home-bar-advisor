@@ -61,7 +61,7 @@ Build and start all containers in the background using Docker Compose:
     ```
 
 3. Run the CLI Client
-Navigate to the ```cli``` directory, activate a virtual environment, install the dependencies, and launch the client:
+Navigate to the `cli` directory, activate a virtual environment, install the dependencies, and launch the client:
     ```bash
     cd cli
     python3 -m venv .venv
