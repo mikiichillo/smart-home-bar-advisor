@@ -345,7 +345,6 @@ The CLI reads `API_URL`, `API_USER`, `API_PASSWORD` and `BAR_USER` (default user
 * **Scope.** Nutrition data (sugar and calories from Open Food Facts) was left out of the first version. The
   `low-sugar` taste uses a static sweetness estimate, and the `sugar_data` field of the party contract is the hook for
   real data.
-* The proposal was validated by the teaching staff: see [`docs/validation.md`](docs/validation.md).
 
 ---
 
