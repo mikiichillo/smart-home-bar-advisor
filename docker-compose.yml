@@ -54,6 +54,9 @@ services:
       API_PASSWORD: ${API_PASSWORD:-changeme}
       DATA_USER: ${DATA_USER:-data}
       DATA_PASSWORD: ${DATA_PASSWORD:-changeme}
+      AUDIT_LOG_FILE: /logs/requests.jsonl
+    volumes:
+      - ./logs:/logs
     depends_on:
       adapter-service:
         condition: service_healthy
