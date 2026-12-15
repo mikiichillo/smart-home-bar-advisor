@@ -20,6 +20,8 @@ Final project for *Service Design and Engineering* (University of Trento, A.Y. 2
   separates **bottles** (they count against the budget) from **fresh items and garnishes** (they do not).
 * **Natural-language interface** (`ask`): a local LLM (Ollama) translates a free-form sentence into a structured
   request, which is then executed by the same orchestration flows used by the regular commands.
+* **Request logging**: every API request is recorded (user, outcome, duration) in a JSON Lines file readable from the
+  host, with a small viewer script.
 
 ---
 
@@ -88,6 +90,8 @@ smart-home-bar-advisor/
 ├── data-service/          # Data persistence microservice
 ├── logic-service/         # Business logic and recommendation microservice
 ├── process-service/       # Workflow orchestration microservice
+├── scripts/               # Helper scripts (LLM prompt tester, request log viewer)
+├── logs/                  # Request log written by the Process-Centric Service (git-ignored)
 ├── .env.example           # Environment variables template
 ├── docker-compose.yml     # Containers, network, volumes, health checks
 └── README.md              # Project documentation
@@ -237,6 +241,8 @@ Error handling: `401` wrong credentials, `422` invalid or not understood request
 answered with an error, `503` a downstream service is unavailable. `4xx` errors of the underlying services (for
 example `404` when removing a missing ingredient) are forwarded unchanged.
 
+Every response carries an `X-Request-ID` header, matching the `id` field of the request log.
+
 ### Internal services
 
 | Service | Endpoints |
@@ -329,8 +335,59 @@ Set in `.env` (see `.env.example`):
 | `COCKTAILDB_URL` | TheCocktailDB test API | Recipes and ingredient catalogue |
 | `OLLAMA_URL` | `http://host.docker.internal:11434` | Where the Adapter finds Ollama |
 | `OLLAMA_MODEL` | `qwen3.5:4b` | LLM model used by `ask` (any installed Ollama model works) |
+| `AUDIT_LOG_FILE` | `/logs/requests.jsonl` (set in `docker-compose.yml`) | File where the Process-Centric Service writes the request log. Empty means stdout only. |
 
 The CLI reads `API_URL`, `API_USER`, `API_PASSWORD` and `BAR_USER` (default user) from the environment.
+
+---
+
+## Request Logging
+
+The Process-Centric Service writes one JSON line per request, both to the container output and to
+`logs/requests.jsonl` (a folder shared with the host and ignored by Git). Requests to `/health` are not logged.
+
+| Field | Meaning |
+|---|---|
+| `ts` | Timestamp (UTC) |
+| `id` | Request id, also returned in the `X-Request-ID` response header |
+| `user` | Inventory owner: the `uid` in the URL |
+| `auth` | Authenticated account (absent for rejected requests) |
+| `method`, `path`, `query` | The request |
+| `status`, `ms`, `bytes` | HTTP status, duration and response size |
+| `body` | First 300 characters of the request body (POST/PUT/PATCH) |
+| `intent` | Intent recognized by the LLM (`ask` only) |
+
+Example line:
+
+```json
+{"ts":"2026-12-15T10:05:57+00:00","id":"d4d43d90","user":"marco","auth":"admin","method":"POST","path":"/users/marco/ask","status":200,"ms":45,"bytes":532,"body":"{\"text\":\"Ho 6 amici stasera, freschi\"}","intent":"party"}
+```
+
+### Reading the log
+
+A viewer script prints a readable table (times are converted to your local time zone):
+
+```bash
+python3 scripts/show_log.py                       # last 20 requests
+python3 scripts/show_log.py -n 50 --user michele  # last 50 requests of one user
+python3 scripts/show_log.py --errors              # only 4xx and 5xx answers
+python3 scripts/show_log.py --body                # also show the request body
+```
+
+The file can also be read directly, or the container output can be used:
+
+```bash
+tail -f logs/requests.jsonl
+docker compose logs --no-log-prefix process-service | grep '^{'
+```
+
+### Notes
+
+* The file rotates automatically: 5 MB per file, with 3 older copies (`requests.jsonl.1` to `.3`).
+* The file survives `docker compose down`, unlike the container output.
+* Passwords and the `Authorization` header are never logged, and response bodies are not stored.
+* The `user` field is the `uid` taken from the URL: it is not verified against the credentials (see Design Notes).
+* `ask` request bodies contain free text typed by the user: keep `logs/` out of version control.
 
 ---
 
@@ -345,6 +402,9 @@ The CLI reads `API_URL`, `API_USER`, `API_PASSWORD` and `BAR_USER` (default user
 * **Scope.** Nutrition data (sugar and calories from Open Food Facts) was left out of the first version. The
   `low-sugar` taste uses a static sweetness estimate, and the `sugar_data` field of the party contract is the hook for
   real data.
+* **Observability.** The entry point logs every request as a structured JSON line (who, what, outcome, duration).
+  The user identifier is a path parameter and is not bound to the credentials, so the log records the *claimed*
+  user. Per-user accounts with ownership checks would make it a real audit trail.
 
 ---
 
@@ -357,6 +417,8 @@ The CLI reads `API_URL`, `API_USER`, `API_PASSWORD` and `BAR_USER` (default user
 * **`ask` says Ollama is unreachable.** Check that the Ollama app is running, that `OLLAMA_URL` in `.env` points to
   `http://host.docker.internal:11434`, and that the model is installed (`ollama list`).
 * **A service is not `healthy`.** Read its logs: `docker compose logs <service-name>`.
+* **`logs/requests.jsonl` is missing or empty.** Check that `AUDIT_LOG_FILE` and the `./logs:/logs` volume are set
+  for `process-service` in `docker-compose.yml`, then rebuild with `docker compose up -d --build process-service`.
 
 ---
 
@@ -373,6 +435,9 @@ To also delete the stored inventories and preferences:
 ```bash
 docker compose down -v
 ```
+
+Neither command deletes the request log in `logs/`: remove it by hand if you want a clean start
+(`: > logs/requests.jsonl` empties it).
 
 ---
 
