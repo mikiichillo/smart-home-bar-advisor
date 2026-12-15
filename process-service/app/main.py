@@ -51,69 +51,6 @@ def require_auth(request: Request, creds: HTTPBasicCredentials = Depends(securit
     return creds.username
 
 
-# ---------- Log delle richieste ----------
-
-audit = logging.getLogger("audit")
-audit.setLevel(logging.INFO)
-audit.propagate = False
-_handler = logging.StreamHandler(sys.stdout)
-_handler.setFormatter(logging.Formatter("%(message)s"))
-audit.addHandler(_handler)
-
-# Se impostato, le righe di log vengono scritte anche su un file (leggibile fuori dal container).
-# Il file ruota da solo: al massimo 5 MB ciascuno, più 3 copie precedenti.
-LOG_FILE = os.getenv("AUDIT_LOG_FILE", "")
-if LOG_FILE:
-    try:
-        os.makedirs(os.path.dirname(LOG_FILE) or ".", exist_ok=True)
-        _file_handler = RotatingFileHandler(LOG_FILE, maxBytes=5_000_000, backupCount=3, encoding="utf-8")
-        _file_handler.setFormatter(logging.Formatter("%(message)s"))
-        audit.addHandler(_file_handler)
-    except OSError as exc:  # un problema col file non deve impedire al servizio di partire
-        print(f"ATTENZIONE: impossibile scrivere il log su {LOG_FILE}: {exc}", flush=True)
-
-LOG_BODY_MAX = 300            # caratteri del corpo della richiesta da registrare
-LOG_SKIP_PATHS = {"/health"}  # i controlli di Docker sarebbero un rumore continuo
-
-
-@app.middleware("http")
-async def audit_log(request: Request, call_next):
-    """Registra una riga JSON per ogni richiesta: chi, cosa, esito e durata."""
-    if request.url.path in LOG_SKIP_PATHS:
-        return await call_next(request)
-
-    request_id = uuid.uuid4().hex[:8]
-    started = time.perf_counter()
-    body = ""
-    if request.method in ("POST", "PUT", "PATCH"):
-        body = (await request.body())[:LOG_BODY_MAX].decode("utf-8", errors="replace")
-
-    status_code, size = 500, None
-    try:
-        response = await call_next(request)
-        status_code = response.status_code
-        size = response.headers.get("content-length")
-        response.headers["X-Request-ID"] = request_id
-        return response
-    finally:
-        record = {
-            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "id": request_id,
-            "user": request.scope.get("path_params", {}).get("uid"),  # utente dell'inventario
-            "auth": getattr(request.state, "auth_user", None),        # account autenticato
-            "method": request.method,
-            "path": request.url.path,
-            "query": request.url.query or None,
-            "status": status_code,
-            "ms": round((time.perf_counter() - started) * 1000),
-            "bytes": int(size) if size else None,
-            "body": body or None,
-            "intent": getattr(request.state, "intent", None),
-        }
-        audit.info(json.dumps({k: v for k, v in record.items() if v is not None},
-                              ensure_ascii=False, separators=(",", ":")))
-
-
 # ---------- Chiamate ai servizi sottostanti ----------
 
 def _text_detail(response: httpx.Response, default: str) -> str:
@@ -364,6 +301,18 @@ _handler = logging.StreamHandler(sys.stdout)
 _handler.setFormatter(logging.Formatter("%(message)s"))
 audit.addHandler(_handler)
 
+# Se impostato, le righe di log vengono scritte anche su un file (leggibile fuori dal container).
+# Il file ruota da solo: al massimo 5 MB ciascuno, più 3 copie precedenti.
+LOG_FILE = os.getenv("AUDIT_LOG_FILE", "")
+if LOG_FILE:
+    try:
+        os.makedirs(os.path.dirname(LOG_FILE) or ".", exist_ok=True)
+        _file_handler = RotatingFileHandler(LOG_FILE, maxBytes=5_000_000, backupCount=3, encoding="utf-8")
+        _file_handler.setFormatter(logging.Formatter("%(message)s"))
+        audit.addHandler(_file_handler)
+    except OSError as exc:  # un problema col file non deve impedire al servizio di partire
+        print(f"ATTENZIONE: impossibile scrivere il log su {LOG_FILE}: {exc}", flush=True)
+
 LOG_BODY_MAX = 300            # caratteri del corpo della richiesta da registrare
 LOG_SKIP_PATHS = {"/health"}  # i controlli di Docker sarebbero un rumore continuo
 
@@ -402,5 +351,4 @@ async def audit_log(request: Request, call_next):
             "body": body or None,
             "intent": getattr(request.state, "intent", None),
         }
-        audit.info(json.dumps({k: v for k, v in record.items() if v is not None},
-                              ensure_ascii=False, separators=(",", ":")))
+        audit.info(json.dumps({k: v for k, v in record.items() if v is not None}, ensure_ascii=False, separators=(",", ":")))
