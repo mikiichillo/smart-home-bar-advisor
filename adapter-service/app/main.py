@@ -13,13 +13,13 @@ COCKTAILDB_URL = os.getenv("COCKTAILDB_URL", "https://www.thecocktaildb.com/api/
 LETTERS = "abcdefghijklmnopqrstuvwxyz0123456789"
 
 
-# Cache in memoria: la lista degli ingredienti cambia di rado, inutile richiederla a ogni chiamata
+# In-memory cache: the ingredient list rarely changes, no need to fetch it on every call
 _ingredients_cache: list[str] | None = None
 _cocktails_cache: list[dict] | None = None
 
 
 def normalize(name: str) -> str:
-    """'Añejo  Rum' -> 'anejo rum': chiave di confronto indipendente da accenti e maiuscole."""
+    """'Añejo  Rum' -> 'anejo rum': accent- and case-insensitive comparison key."""
     decomposed = unicodedata.normalize("NFKD", name)
     no_accents = "".join(c for c in decomposed if not unicodedata.combining(c))
     return " ".join(no_accents.casefold().split())
@@ -31,7 +31,7 @@ async def get_json(client: httpx.AsyncClient, path: str, params: dict) -> dict:
         response.raise_for_status()
         return response.json()
     except (httpx.HTTPError, ValueError):
-        raise HTTPException(status_code=502, detail="TheCocktailDB non raggiungibile o risposta non valida")
+        raise HTTPException(status_code=502, detail="TheCocktailDB unreachable or invalid response")
 
 
 async def fetch_ingredients() -> list[str]:
@@ -42,14 +42,14 @@ async def fetch_ingredients() -> list[str]:
     async with httpx.AsyncClient(timeout=10.0) as client:
         data = await get_json(client, "list.php", {"i": "list"})
 
-    # chiave normalizzata -> nome da mostrare (il dizionario elimina i duplicati)
+    # normalized key -> display name (the dictionary removes duplicates)
     names = {
         normalize(d["strIngredient1"]): d["strIngredient1"]
         for d in data.get("drinks") or []
         if d.get("strIngredient1")
     }
 
-    # aggiungiamo gli ingredienti che compaiono nelle ricette
+    # add ingredients that appear in recipes
     for cocktail in await fetch_cocktails():
         for ing in cocktail["ingredients"]:
             names.setdefault(ing["key"], ing["name"])
@@ -59,7 +59,7 @@ async def fetch_ingredients() -> list[str]:
 
 
 def parse_drink(drink: dict) -> dict:
-    """Converte il formato strIngredient1..15 di TheCocktailDB in una lista pulita."""
+    """Converts TheCocktailDB's strIngredient1..15 format into a clean list."""
     ingredients = []
     for i in range(1, 16):
         name = drink.get(f"strIngredient{i}")
@@ -80,7 +80,7 @@ async def fetch_cocktails() -> list[dict]:
     if _cocktails_cache is not None:
         return _cocktails_cache
 
-    semaphore = asyncio.Semaphore(5)  # al massimo 5 richieste contemporanee
+    semaphore = asyncio.Semaphore(5)  # at most 5 concurrent requests
 
     async with httpx.AsyncClient(timeout=10.0) as client:
 
@@ -106,7 +106,7 @@ class TextIn(BaseModel):
 
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3.5:4b")
-OLLAMA_TIMEOUT = 120.0  # la prima richiesta carica il modello in memoria e può essere lenta
+OLLAMA_TIMEOUT = 120.0  # the first request loads the model into memory and can be slow
 
 VALID_PREFERENCES = {"bitter", "fresh", "sweet", "strong", "low-sugar"}
 INTENTS = {"party", "suggest", "add", "set_preferences"}
@@ -146,12 +146,12 @@ User: Mi piacciono i cocktail amari e forti
 
 
 async def ask_ollama(text: str) -> dict:
-    """Invia la frase a Ollama e restituisce il JSON grezzo prodotto dal modello ({} se non è JSON)."""
+    """Sends the sentence to Ollama and returns the raw JSON produced by the model ({} if not JSON)."""
     payload = {
         "model": OLLAMA_MODEL,
         "stream": False,
-        "think": False,          # niente "ragionamento" lungo: qui serve solo estrarre dati
-        "format": "json",        # obbliga il modello a produrre JSON valido
+        "think": False,          # no long "reasoning": here we only need to extract data
+        "format": "json",        # forces the model to output valid JSON
         "options": {"temperature": 0},
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
@@ -164,9 +164,9 @@ async def ask_ollama(text: str) -> dict:
             response.raise_for_status()
         content = response.json()["message"]["content"]
     except (httpx.ConnectError, httpx.TimeoutException):
-        raise HTTPException(status_code=503, detail="Ollama non raggiungibile: l'app è avviata?")
+        raise HTTPException(status_code=503, detail="Ollama unreachable: is the app running?")
     except (httpx.HTTPError, KeyError, ValueError):
-        raise HTTPException(status_code=502, detail="Risposta non valida da Ollama (modello installato?)")
+        raise HTTPException(status_code=502, detail="Invalid response from Ollama (is the model installed?)")
 
     try:
         raw = json.loads(content)
@@ -183,7 +183,7 @@ def to_int(value) -> int | None:
 
 
 def sanitize_intent(raw: dict) -> dict:
-    """Non ci fidiamo del modello: controlla e ripulisce ogni campo prima di usarlo."""
+    """Don't trust the model: checks and sanitizes every field before using it."""
     empty = {"intent": "unknown", "guests": None, "max_bottles": None, "preferences": [], "ingredients": []}
     intent = raw.get("intent")
     if intent not in INTENTS:
@@ -222,7 +222,7 @@ async def list_ingredients(q: str | None = None):
 
 @app.post("/ingredients/validate")
 async def validate_ingredients(body: NamesIn):
-    """Separa i nomi presenti nel catalogo (con il nome ufficiale) da quelli inesistenti."""
+    """Separates names present in the catalog (with their official name) from non-existent ones."""
     catalog = {normalize(n): n for n in await fetch_ingredients()}
     valid, invalid = [], []
     for raw in body.names:
@@ -236,7 +236,7 @@ async def validate_ingredients(body: NamesIn):
 
 @app.post("/nl/parse")
 async def nl_parse(body: TextIn):
-    """Traduce una frase in linguaggio naturale in una richiesta strutturata (via Ollama)."""
+    """Translates a natural language sentence into a structured request (via Ollama)."""
     return sanitize_intent(await ask_ollama(body.text))
 
 

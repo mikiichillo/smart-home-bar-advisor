@@ -9,12 +9,12 @@ from pydantic import BaseModel, Field
 app = FastAPI(title="Business Logic Service", version="0.1.0")
 
 
-# ---------- Costanti di dominio ----------
+# ---------- Domain Constants ----------
 
-# Ingredienti che consideriamo sempre disponibili in casa
+# Ingredients considered always available at home
 BASICS = {"ice", "water", "salt", "sugar"}
 
-# Freschi e guarnizioni: costo trascurabile, NON consumano il budget di bottiglie
+# Fresh items and garnishes: negligible cost, DO NOT consume the bottle budget
 FRESH = {
     "lime", "lime juice", "lime peel", "lemon", "lemon juice", "lemon peel",
     "orange", "orange peel", "mint", "basil", "cucumber", "ginger",
@@ -24,7 +24,7 @@ FRESH = {
     "milk", "cream", "half-and-half", "sugar syrup", "simple syrup",
 }
 
-# Parole chiave per stimare il profilo di gusto di una ricetta
+# Keywords used to estimate the taste profile of a recipe
 BITTER_WORDS = ["campari", "aperol", "bitters", "vermouth", "amaro", "fernet",
                 "cynar", "tonic", "grapefruit", "absinthe", "chartreuse", "suze"]
 FRESH_WORDS = ["lime", "lemon", "mint", "cucumber", "soda", "tonic",
@@ -40,11 +40,11 @@ SPIRITS = {"vodka", "gin", "rum", "whiskey", "whisky", "bourbon", "scotch",
 TASTES = {"bitter", "fresh", "sweet", "strong", "low-sugar"}
 
 DRINKS_PER_GUEST = 2.5
-MAX_CANDIDATE_BOTTLES = 20  # limita l'esplosione combinatoria
-DIVERSITY_WEIGHT = 0.5      # quanto pesa la somiglianza con i cocktail già scelti
+MAX_CANDIDATE_BOTTLES = 20  # limits combinatorial explosion
+DIVERSITY_WEIGHT = 0.5      # weight of similarity to already selected cocktails
 
 
-# ---------- Utility ----------
+# ---------- Utilities ----------
 
 
 def normalize(name: str) -> str:
@@ -53,14 +53,14 @@ def normalize(name: str) -> str:
     return " ".join(no_accents.casefold().split())
 
 def taste_profile(keys: list[str], sugar_data: dict[str, float] | None = None) -> dict[str, float]:
-    """Stima il gusto di una ricetta, ogni valore tra 0 e 1."""
+    """Estimates the taste of a recipe, with each value between 0 and 1."""
 
     def hits(words: list[str]) -> int:
         return sum(1 for k in keys if any(w in k for w in words))
 
     spirits = sum(1 for k in keys if any(t in SPIRITS for t in k.split()))
     sweet = min(1.0, hits(SWEET_WORDS) / 2)
-    if sugar_data:  # dati reali (grammi di zucchero per ingrediente), se disponibili
+    if sugar_data:  # actual data (grams of sugar per ingredient), if available
         sweet = min(1.0, sum(sugar_data.get(k, 0.0) for k in keys) / 30)
 
     return {
@@ -72,13 +72,13 @@ def taste_profile(keys: list[str], sugar_data: dict[str, float] | None = None) -
     }
 
 def similarity(a: frozenset, b: frozenset) -> float:
-    """Somiglianza di Jaccard tra due insiemi di ingredienti: 0 = diversi, 1 = identici."""
+    """Jaccard similarity between two sets of ingredients: 0 = completely different, 1 = identical."""
     union = a | b
     return len(a & b) / len(union) if union else 0.0
 
 
 def pick_menu(makeable: list[dict], size: int) -> list[dict]:
-    """Sceglie `size` cocktail bilanciando punteggio e varietà (selezione greedy)."""
+    """Selects `size` cocktails balancing score and variety (greedy selection)."""
     pool = sorted(makeable, key=lambda o: (-o["score"], o["name"]))
     menu: list[dict] = []
     while pool and len(menu) < size:
@@ -92,7 +92,7 @@ def pick_menu(makeable: list[dict], size: int) -> list[dict]:
     return menu
 
 
-# ---------- Modelli ----------
+# ---------- Models ----------
 
 class Ingredient(BaseModel):
     name: str
@@ -116,10 +116,10 @@ class PartyRequest(BaseModel):
     inventory: list[str]
     preferences: list[str] = []
     recipes: list[Recipe]
-    sugar_data: dict[str, float] | None = None  # opzionale: per futuro Open Food Facts
+    sugar_data: dict[str, float] | None = None  # optional: for future Open Food Facts integration
 
 
-# ---------- Endpoint ----------
+# ---------- Endpoints ----------
 
 @app.get("/health")
 def health():
@@ -131,8 +131,8 @@ def suggest(req: SuggestRequest):
     owned = {normalize(n) for n in req.inventory} | BASICS
 
     ready, one_missing = [], []
-    unlocks = Counter()   # chiave ingrediente -> quanti cocktail sblocca
-    display = {}          # chiave ingrediente -> nome da mostrare
+    unlocks = Counter()   # ingredient key -> how many cocktails it unlocks
+    display = {}          # ingredient key -> display name
 
     for recipe in req.recipes:
         if not recipe.ingredients:
@@ -167,7 +167,7 @@ def party(req: PartyRequest):
     total_drinks = math.ceil(req.guests * DRINKS_PER_GUEST)
     menu_size = min(total_drinks, max(3, min(6, math.ceil(req.guests / 2))))
 
-    # 1. Per ogni ricetta: bottiglie da comprare, freschi da comprare, punteggio
+    # 1. For each recipe: bottles to buy, fresh items to buy, score
     names: dict[str, str] = {}
     options = []
     for recipe in req.recipes:
@@ -180,7 +180,7 @@ def party(req: PartyRequest):
         bottles = frozenset(k for k in missing if k not in FRESH)
         fresh = frozenset(k for k in missing if k in FRESH)
         if len(bottles) > req.max_bottles:
-            continue  # impossibile anche usando tutto il budget
+            continue  # impossible even using the entire budget
 
         profile = taste_profile([i.key for i in recipe.ingredients], req.sugar_data)
         score = sum(profile[p] for p in prefs) / len(prefs) if prefs else 0.5
@@ -188,12 +188,12 @@ def party(req: PartyRequest):
                         "bottles": bottles, "fresh": fresh, "score": score,
                         "keys": frozenset(i.key for i in recipe.ingredients) - BASICS})
 
-    # 2. Bottiglie candidate: solo quelle che compaiono in ricette realizzabili
+    # 2. Candidate bottles: only those appearing in makeable recipes
     counts = Counter(b for o in options for b in o["bottles"])
     candidates = [k for k, _ in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
     candidates = candidates[:MAX_CANDIDATE_BOTTLES]
 
-        # 3. Ottimizzazione: scelgo le bottiglie provando tutte le combinazioni, dalla più piccola
+    # 3. Optimization: choose bottles by trying all combinations, from smallest to largest
     best_total, best_combo = -1.0, set()
     for size in range(0, min(req.max_bottles, len(candidates)) + 1):
         for combo in combinations(candidates, size):
@@ -201,13 +201,13 @@ def party(req: PartyRequest):
             makeable = [o for o in options if o["bottles"] <= chosen]
             top = sorted(makeable, key=lambda o: (-o["score"], o["name"]))[:menu_size]
             total = sum(o["score"] for o in top)
-            if total > best_total + 1e-9:  # strettamente migliore: a parità vince il budget minore
+            if total > best_total + 1e-9:  # strictly better: ties go to the smaller budget
                 best_total, best_combo = total, chosen
 
-    # Con le bottiglie scelte, compongo il menu finale privilegiando la varietà
+    # With the selected bottles, build the final menu prioritizing variety
     best_menu = pick_menu([o for o in options if o["bottles"] <= best_combo], menu_size)
 
-    # 4. Porzioni e liste della spesa
+    # 4. Servings and shopping lists
     menu_out = []
     if best_menu:
         base, extra = divmod(total_drinks, len(best_menu))

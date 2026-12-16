@@ -1,10 +1,10 @@
-"""Mostra in forma leggibile il log delle richieste (logs/requests.jsonl).
+"""Displays the request log (logs/requests.jsonl) in a readable format.
 
-Esempi:
-    python3 scripts/show_log.py                      # ultime 20 richieste
-    python3 scripts/show_log.py -n 50 --user michele # ultime 50 di un utente
-    python3 scripts/show_log.py --errors             # solo risposte 4xx e 5xx
-    python3 scripts/show_log.py --body               # mostra anche il corpo della richiesta
+Examples:
+    python3 scripts/show_log.py                      # last 20 requests
+    python3 scripts/show_log.py -n 50 --user michele # last 50 for a specific user
+    python3 scripts/show_log.py --errors             # only 4xx and 5xx responses
+    python3 scripts/show_log.py --body               # also show the request body
 """
 import argparse
 import json
@@ -22,11 +22,11 @@ def read_records(path: Path):
             try:
                 yield json.loads(line)
             except ValueError:
-                continue  # riga danneggiata (per esempio una scrittura interrotta)
+                continue  # corrupted line (for example, an interrupted write)
 
 
 def local_time(ts: str | None) -> str:
-    """Converte l'orario UTC del log in quello del tuo computer."""
+    """Converts the UTC log timestamp to your computer's local time."""
     try:
         return datetime.fromisoformat(ts).astimezone().strftime("%d/%m %H:%M:%S")
     except (TypeError, ValueError):
@@ -34,17 +34,17 @@ def local_time(ts: str | None) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Legge il log delle richieste del sistema.")
-    parser.add_argument("-n", "--last", type=int, default=20, help="quante richieste mostrare (default 20)")
-    parser.add_argument("--user", help="solo le richieste di questo utente")
-    parser.add_argument("--errors", action="store_true", help="solo risposte con stato 400 o superiore")
-    parser.add_argument("--body", action="store_true", help="mostra anche il corpo della richiesta")
-    parser.add_argument("--file", type=Path, default=DEFAULT_FILE, help="file di log (default logs/requests.jsonl)")
+    parser = argparse.ArgumentParser(description="Reads the system request log.")
+    parser.add_argument("-n", "--last", type=int, default=20, help="how many requests to show (default 20)")
+    parser.add_argument("--user", help="only requests for this user")
+    parser.add_argument("--errors", action="store_true", help="only responses with status 400 or higher")
+    parser.add_argument("--body", action="store_true", help="also show the request body")
+    parser.add_argument("--file", type=Path, default=DEFAULT_FILE, help="log file (default logs/requests.jsonl)")
     args = parser.parse_args()
 
     if not args.file.exists():
-        print(f"File non trovato: {args.file}")
-        print("Il sistema è stato avviato con AUDIT_LOG_FILE e la cartella logs/ condivisa?")
+        print(f"File not found: {args.file}")
+        print("Was the system started with AUDIT_LOG_FILE and the shared logs/ directory?")
         return 1
 
     def keep(record: dict) -> bool:
@@ -56,7 +56,7 @@ def main() -> int:
 
     rows = deque((r for r in read_records(args.file) if keep(r)), maxlen=args.last)
     if not rows:
-        print("Nessuna richiesta corrisponde ai filtri.")
+        print("No requests match the filters.")
         return 0
 
     for r in rows:

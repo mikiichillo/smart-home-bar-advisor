@@ -1,5 +1,5 @@
-# Caricato automaticamente da "docker compose up": espone i servizi interni per lo sviluppo
-# (utile per aprire http://localhost:800X/docs). Per la demo: docker compose -f docker-compose.yml up
+# Automatically loaded by "docker compose up": exposes internal services for development
+# (useful for opening http://localhost:800X/docs). For the demo: docker compose -f docker-compose.yml up
 services:
   adapter-service:
     ports:

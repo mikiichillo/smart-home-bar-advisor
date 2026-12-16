@@ -51,7 +51,7 @@ def require_auth(creds: HTTPBasicCredentials = Depends(security)) -> str:
     if not (ok_user and ok_pass):
         raise HTTPException(
             status_code=401,
-            detail="Credenziali non valide",
+            detail="Invalid credentials",
             headers={"WWW-Authenticate": "Basic"},
         )
     return creds.username
@@ -70,7 +70,7 @@ def health():
     return {"service": "data", "status": "ok"}
 
 
-# ---------- Inventario ----------
+# ---------- Inventory ----------
 
 @app.get("/users/{user_id}/inventory")
 def get_inventory(user_id: str):
@@ -108,11 +108,11 @@ def remove_inventory(user_id: str, ingredient: str, _: str = Depends(require_aut
         )
         conn.commit()
     if cur.rowcount == 0:
-        raise HTTPException(status_code=404, detail=f"'{ingredient}' non è nell'inventario")
+        raise HTTPException(status_code=404, detail=f"'{ingredient}' is not in the inventory")
     return {"user_id": user_id, "removed": ingredient}
 
 
-# ---------- Preferenze ----------
+# ---------- Preferences ----------
 
 @app.get("/users/{user_id}/preferences")
 def get_preferences(user_id: str):

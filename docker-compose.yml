@@ -1,9 +1,9 @@
-# Avvio:        docker compose up --build
-# Con Ollama:   docker compose --profile llm up --build
+# Start:        docker compose up --build
+# With Ollama:  docker compose --profile llm up --build
 #
-# Solo il Process-Centric Service (:8004) è pubblicato: è l'unico punto d'ingresso.
-# Gli altri servizi sono raggiungibili solo dalla rete interna di Docker.
-# Per lo sviluppo, docker-compose.override.yml espone anche 8001-8003.
+# Only the Process-Centric Service (:8004) is published: it is the single entry point.
+# The other services are reachable only from Docker's internal network.
+# For development, docker-compose.override.yml also exposes 8001-8003.
 
 x-healthcheck: &healthcheck
   interval: 10s
@@ -68,7 +68,7 @@ services:
       <<: *healthcheck
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8004/health')"]
 
-  # LLM locale opzionale (profilo "llm"): il resto del sistema funziona anche senza
+  # Optional local LLM (profile "llm"): the rest of the system works without it too
   ollama:
     image: ollama/ollama:latest
     profiles: ["llm"]

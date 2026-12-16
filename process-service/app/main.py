@@ -1,4 +1,4 @@
-"""Process-Centric Service (:8004): unico punto d'ingresso, orchestra Adapter, Data e Logic."""
+"""Process-Centric Service (:8004): single entry point, orchestrates Adapter, Data, and Logic."""
 import asyncio
 import json
 import logging
@@ -22,12 +22,12 @@ LOGIC_URL = os.getenv("LOGIC_URL", "http://localhost:8003")
 
 API_USER = os.getenv("API_USER", "admin")
 API_PASSWORD = os.getenv("API_PASSWORD", "changeme")
-# credenziali con cui il PCS scrive sul Data Service
+# credentials used by the PCS to write to the Data Service
 DATA_AUTH = (os.getenv("DATA_USER", "data"), os.getenv("DATA_PASSWORD", "changeme"))
 
-# la prima chiamata all'Adapter scarica tutto il catalogo e può essere lenta
+# the first call to the Adapter downloads the entire catalog and may be slow
 TIMEOUT = httpx.Timeout(30.0)
-# per 'ask' serve più tempo: include il caricamento del modello LLM
+# 'ask' needs more time: it includes loading the LLM model
 ASK_TIMEOUT = httpx.Timeout(180.0)
 
 DEFAULT_MAX_BOTTLES = 2
@@ -36,7 +36,7 @@ app = FastAPI(title="Process-Centric Service", version="0.3.0")
 security = HTTPBasic()
 
 
-# ---------- Sicurezza ----------
+# ---------- Security ----------
 
 def require_auth(request: Request, creds: HTTPBasicCredentials = Depends(security)) -> str:
     ok_user = secrets.compare_digest(creds.username, API_USER)
@@ -44,17 +44,17 @@ def require_auth(request: Request, creds: HTTPBasicCredentials = Depends(securit
     if not (ok_user and ok_pass):
         raise HTTPException(
             status_code=401,
-            detail="Credenziali non valide",
+            detail="Invalid credentials",
             headers={"WWW-Authenticate": "Basic"},
         )
-    request.state.auth_user = creds.username  # lo legge il log delle richieste
+    request.state.auth_user = creds.username  # read by the request audit log
     return creds.username
 
 
-# ---------- Chiamate ai servizi sottostanti ----------
+# ---------- Underlying Service Calls ----------
 
 def _text_detail(response: httpx.Response, default: str) -> str:
-    """Messaggio d'errore del servizio, se è un testo; altrimenti quello di default."""
+    """Service error message, if it is a string; otherwise the default message."""
     try:
         detail = response.json().get("detail")
     except ValueError:
@@ -63,43 +63,43 @@ def _text_detail(response: httpx.Response, default: str) -> str:
 
 
 async def call(client: httpx.AsyncClient, service: str, method: str, url: str, **kwargs):
-    """Chiama un servizio e traduce gli errori in risposte HTTP coerenti.
+    """Calls a service and translates errors into consistent HTTP responses.
 
-    - servizio spento o troppo lento      -> 503 Service Unavailable
-    - risposta 5xx o non valida           -> 502 Bad Gateway
-    - errore 4xx (es. 404, 400)           -> inoltrato così com'è al client
+- service down or too slow            -> 503 Service Unavailable
+- 5xx or invalid response             -> 502 Bad Gateway
+- 4xx error (e.g. 404, 400)           -> forwarded as-is to the client
     """
     try:
         response = await client.request(method, url, **kwargs)
     except (httpx.ConnectError, httpx.TimeoutException):
-        raise HTTPException(status_code=503, detail=f"Servizio '{service}' non disponibile")
+        raise HTTPException(status_code=503, detail=f"Service '{service}' unavailable")
     except httpx.HTTPError:
-        raise HTTPException(status_code=502, detail=f"Errore di comunicazione con '{service}'")
+        raise HTTPException(status_code=502, detail=f"Communication error with '{service}'")
 
     if response.status_code >= 500:
-        # un 503 del servizio (es. Ollama spento dietro l'Adapter) resta un 503
+        # a 503 from the service (e.g. Ollama down behind the Adapter) stays a 503
         code = 503 if response.status_code == 503 else 502
         raise HTTPException(
             status_code=code,
-            detail=_text_detail(response, f"Il servizio '{service}' ha risposto con un errore"),
+            detail=_text_detail(response, f"Service '{service}' responded with an error"),
         )
     if response.status_code >= 400:
         try:
-            detail = response.json().get("detail", "Richiesta non valida")
+            detail = response.json().get("detail", "Invalid request")
         except ValueError:
-            detail = "Richiesta non valida"
+            detail = "Invalid request"
         raise HTTPException(status_code=response.status_code, detail=detail)
 
     try:
         return response.json()
     except ValueError:
-        raise HTTPException(status_code=502, detail=f"Risposta non valida da '{service}'")
+        raise HTTPException(status_code=502, detail=f"Invalid response from '{service}'")
 
 
-# ---------- Flussi riutilizzabili (usati sia dagli endpoint sia da 'ask') ----------
+# ---------- Reusable Flows (used by endpoints and by 'ask') ----------
 
 async def run_add(client: httpx.AsyncClient, uid: str, names: list[str]) -> dict:
-    """Sequenziale: Adapter valida i nomi -> Data salva solo i validi."""
+    """Sequential: Adapter validates names -> Data saves only valid ones."""
     checked = await call(client, "adapter", "POST", f"{ADAPTER_URL}/ingredients/validate",
                          json={"names": names})
 
@@ -122,7 +122,7 @@ async def run_set_preferences(client: httpx.AsyncClient, uid: str, preferences: 
 
 
 async def run_suggest(client: httpx.AsyncClient, uid: str) -> dict:
-    """Parallelo + sequenziale: Data e Adapter insieme -> poi Logic."""
+    """Parallel + sequential: Data and Adapter together -> then Logic."""
     inventory, cocktails = await asyncio.gather(
         call(client, "data", "GET", f"{DATA_URL}/users/{uid}/inventory"),
         call(client, "adapter", "GET", f"{ADAPTER_URL}/cocktails"),
@@ -135,7 +135,7 @@ async def run_suggest(client: httpx.AsyncClient, uid: str) -> dict:
 
 async def run_party(client: httpx.AsyncClient, uid: str, guests: int, max_bottles: int,
                     preferences: list[str] | None) -> dict:
-    """Parallelo + sequenziale: inventario, preferenze e ricette insieme -> Logic."""
+    """Parallel + sequential: inventory, preferences, and recipes together -> Logic."""
     inventory, stored_prefs, cocktails = await asyncio.gather(
         call(client, "data", "GET", f"{DATA_URL}/users/{uid}/inventory"),
         call(client, "data", "GET", f"{DATA_URL}/users/{uid}/preferences"),
@@ -151,7 +151,7 @@ async def run_party(client: httpx.AsyncClient, uid: str, guests: int, max_bottle
     })
 
 
-# ---------- Modelli ----------
+# ---------- Models ----------
 
 class IngredientsIn(BaseModel):
     ingredients: list[str]
@@ -164,14 +164,14 @@ class PreferencesIn(BaseModel):
 class PartyIn(BaseModel):
     guests: int = Field(ge=1, le=200)
     max_bottles: int = Field(default=2, ge=0, le=4)
-    preferences: list[str] | None = None  # se assenti si usano quelle salvate
+    preferences: list[str] | None = None  # uses saved preferences if omitted
 
 
 class AskIn(BaseModel):
     text: str = Field(min_length=1, max_length=500)
 
 
-# ---------- Stato ----------
+# ---------- Status ----------
 
 @app.get("/health")
 def health():
@@ -188,7 +188,7 @@ async def _check(client: httpx.AsyncClient, name: str, url: str) -> dict:
 
 @app.get("/status")
 async def status(_: str = Depends(require_auth)):
-    """Verifica in parallelo che i servizi sottostanti rispondano."""
+    """Checks in parallel that underlying services are responding."""
     async with httpx.AsyncClient() as client:
         results = await asyncio.gather(
             _check(client, "adapter", ADAPTER_URL),
@@ -200,7 +200,7 @@ async def status(_: str = Depends(require_auth)):
     return {"services": results}
 
 
-# ---------- Catalogo ----------
+# ---------- Catalog ----------
 
 @app.get("/ingredients")
 async def ingredients(q: str | None = None, _: str = Depends(require_auth)):
@@ -209,7 +209,7 @@ async def ingredients(q: str | None = None, _: str = Depends(require_auth)):
                           params={"q": q} if q else None)
 
 
-# ---------- Inventario ----------
+# ---------- Inventory ----------
 
 @app.get("/users/{uid}/inventory")
 async def get_inventory(uid: str, _: str = Depends(require_auth)):
@@ -230,7 +230,7 @@ async def remove_inventory(uid: str, ingredient: str, _: str = Depends(require_a
                           f"{DATA_URL}/users/{uid}/inventory/{quote(ingredient, safe='')}", auth=DATA_AUTH)
 
 
-# ---------- Preferenze ----------
+# ---------- Preferences ----------
 
 @app.get("/users/{uid}/preferences")
 async def get_preferences(uid: str, _: str = Depends(require_auth)):
@@ -244,7 +244,7 @@ async def set_preferences(uid: str, body: PreferencesIn, _: str = Depends(requir
         return await run_set_preferences(client, uid, body.preferences)
 
 
-# ---------- Raccomandazioni ----------
+# ---------- Recommendations ----------
 
 @app.get("/users/{uid}/suggest")
 async def suggest(uid: str, _: str = Depends(require_auth)):
@@ -258,18 +258,18 @@ async def party(uid: str, body: PartyIn, _: str = Depends(require_auth)):
         return await run_party(client, uid, body.guests, body.max_bottles, body.preferences)
 
 
-# ---------- Linguaggio naturale ----------
+# ---------- Natural Language ----------
 
 @app.post("/users/{uid}/ask")
 async def ask(uid: str, body: AskIn, request: Request, _: str = Depends(require_auth)):
-    """Scenario 4: l'Adapter (LLM) traduce la frase, poi il PCS la smista verso i flussi esistenti."""
+    """Scenario 4: the Adapter (LLM) translates the sentence, then the PCS routes it to existing flows."""
     async with httpx.AsyncClient(timeout=ASK_TIMEOUT) as client:
         understood = await call(client, "adapter", "POST", f"{ADAPTER_URL}/nl/parse", json={"text": body.text})
         intent = understood["intent"]
 
         if intent == "party":
             if not understood["guests"]:
-                raise HTTPException(status_code=422, detail="Non ho capito per quanti ospiti: indica il numero di persone.")
+                raise HTTPException(status_code=422, detail="Could not tell how many guests: please specify the number of people.")
             if understood["max_bottles"] is None:
                 understood["max_bottles"] = DEFAULT_MAX_BOTTLES
             result = await run_party(client, uid, understood["guests"], understood["max_bottles"],
@@ -278,21 +278,21 @@ async def ask(uid: str, body: AskIn, request: Request, _: str = Depends(require_
             result = await run_suggest(client, uid)
         elif intent == "add":
             if not understood["ingredients"]:
-                raise HTTPException(status_code=422, detail="Non ho capito quali ingredienti aggiungere.")
+                raise HTTPException(status_code=422, detail="Could not tell which ingredients to add.")
             result = await run_add(client, uid, understood["ingredients"])
         elif intent == "set_preferences":
             if not understood["preferences"]:
-                raise HTTPException(status_code=422, detail="Non ho capito quali gusti impostare.")
+                raise HTTPException(status_code=422, detail="Could not tell which tastes to set.")
             result = await run_set_preferences(client, uid, understood["preferences"])
         else:
-            raise HTTPException(status_code=422, detail="Non ho capito la richiesta. Prova a riformularla o usa un comando (help).")
+            raise HTTPException(status_code=422, detail="Could not understand the request. Try rephrasing it or use a command (help).")
 
-        request.state.intent = intent  # finisce nel log della richiesta
-        
+        request.state.intent = intent  # included in the request audit log
+
     return {"intent": intent, "understood": understood, "result": result}
 
 
-# ---------- Log delle richieste ----------
+# ---------- Request Audit Log ----------
 
 audit = logging.getLogger("audit")
 audit.setLevel(logging.INFO)
@@ -301,8 +301,8 @@ _handler = logging.StreamHandler(sys.stdout)
 _handler.setFormatter(logging.Formatter("%(message)s"))
 audit.addHandler(_handler)
 
-# Se impostato, le righe di log vengono scritte anche su un file (leggibile fuori dal container).
-# Il file ruota da solo: al massimo 5 MB ciascuno, più 3 copie precedenti.
+# If set, log lines are also written to a file (readable outside the container).
+# The file rotates automatically: up to 5 MB each, plus 3 backup copies.
 LOG_FILE = os.getenv("AUDIT_LOG_FILE", "")
 if LOG_FILE:
     try:
@@ -310,16 +310,16 @@ if LOG_FILE:
         _file_handler = RotatingFileHandler(LOG_FILE, maxBytes=5_000_000, backupCount=3, encoding="utf-8")
         _file_handler.setFormatter(logging.Formatter("%(message)s"))
         audit.addHandler(_file_handler)
-    except OSError as exc:  # un problema col file non deve impedire al servizio di partire
-        print(f"ATTENZIONE: impossibile scrivere il log su {LOG_FILE}: {exc}", flush=True)
+    except OSError as exc:  # a file issue must not prevent the service from starting
+        print(f"WARNING: unable to write log to {LOG_FILE}: {exc}", flush=True)
 
-LOG_BODY_MAX = 300            # caratteri del corpo della richiesta da registrare
-LOG_SKIP_PATHS = {"/health"}  # i controlli di Docker sarebbero un rumore continuo
+LOG_BODY_MAX = 300            # request body characters to record
+LOG_SKIP_PATHS = {"/health"}  # Docker health checks would create continuous noise
 
 
 @app.middleware("http")
 async def audit_log(request: Request, call_next):
-    """Registra una riga JSON per ogni richiesta: chi, cosa, esito e durata."""
+    """Logs one JSON line per request: who, what, outcome, and duration."""
     if request.url.path in LOG_SKIP_PATHS:
         return await call_next(request)
 
@@ -340,8 +340,8 @@ async def audit_log(request: Request, call_next):
         record = {
             "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "id": request_id,
-            "user": request.scope.get("path_params", {}).get("uid"),  # utente dell'inventario
-            "auth": getattr(request.state, "auth_user", None),        # account autenticato
+            "user": request.scope.get("path_params", {}).get("uid"),  # inventory user
+            "auth": getattr(request.state, "auth_user", None),        # authenticated account
             "method": request.method,
             "path": request.url.path,
             "query": request.url.query or None,

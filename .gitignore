@@ -3,7 +3,7 @@ __pycache__/
 *.pyc
 .venv/
 
-# Segreti e database locali
+# Local secrets and databases
 .env
 *.db
 
@@ -12,5 +12,5 @@ __pycache__/
 .vscode/
 .DS_Store
 
-# Logs locali
+# Local logs
 logs/
