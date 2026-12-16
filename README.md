@@ -30,7 +30,7 @@ Final project for *Service Design and Engineering* (University of Trento, A.Y. 2
 The project is structured around a microservices architecture orchestrated via Docker Compose, paired with a local command-line interface (CLI) client:
 
 * **Data Service (`data-service`)**: Manages data persistence and access to the local SQLite database (`bar.db`).
-* **Adapter Service (`adapter-service`)**: Acts as an integration layer for external APIs or services [specify the external service here, e.g., cocktail database API or smart home integrations].
+- **Adapter Service (`adapter-service`)**: Acts as an integration layer for external APIs and services (TheCocktailDB and Ollama).
 * **Logic Service (`logic-service`)**: Implements core business logic and recommendation algorithms to suggest drinks based on available ingredients.
 * **Process Service (`process-service`)**: Coordinates workflows and communication across the microservices.
 * **CLI (`cli`)**: Command-line interface for interacting with the system, checking inventory status, and requesting drink recommendations.
