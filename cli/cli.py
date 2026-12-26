@@ -7,6 +7,7 @@ import inspect
 import json
 import os
 import shutil
+import textwrap
 from urllib.parse import quote
 
 import requests
@@ -101,7 +102,7 @@ class Mixologist(cmd.Cmd):
             if func is None:
                 print(f"Unknown command: {arg}")
             else:
-                print(inspect.cleandoc(func.__doc__ or "No description available."))
+                print(inspect.cleandoc(func.__doc__ or "No description."))
             return
 
         names = [n[3:] for n in self.get_names() if n.startswith("do_")]
@@ -113,10 +114,20 @@ class Mixologist(cmd.Cmd):
             usage, _, description = first_line.partition(" - ")
             rows.append((usage or name, description))
 
-        width = max(len(usage) for usage, _ in rows) + 3
+        # layout: "  <command> | <description>", with long descriptions wrapped under the description column
+        cmd_width = max(len("Command"), *(len(usage) for usage, _ in rows))
+        terminal = shutil.get_terminal_size((100, 20)).columns
+        desc_width = max(30, terminal - cmd_width - 7)
+        longest = max(len(d) for _, d in rows)
+
         print("\nAvailable commands:\n")
+        print(f"  {'Command'.ljust(cmd_width)} | Description")
+        print(f"  {'-' * (cmd_width + 1)}+{'-' * (min(longest, desc_width) + 1)}")
         for usage, description in rows:
-            print(f"  {usage.ljust(width)}{description}")
+            lines = textwrap.wrap(description, desc_width, break_on_hyphens=False) or [""]
+            print(f"  {usage.ljust(cmd_width)} | {lines[0]}")
+            for extra in lines[1:]:
+                print(f"  {' ' * cmd_width} | {extra}")
         print("\nType 'help <command>' for details.\n")
 
     def emptyline(self) -> bool:
