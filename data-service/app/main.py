@@ -70,6 +70,19 @@ def health():
     return {"service": "data", "status": "ok"}
 
 
+
+# ---------- Users ----------
+
+@app.get("/users")
+def list_users():
+    """All user ids that have at least one saved ingredient or preference."""
+    with closing(get_conn()) as conn:
+        rows = conn.execute(
+            "SELECT user_id FROM inventory UNION SELECT user_id FROM preferences"
+        ).fetchall()
+    return {"users": sorted((r[0] for r in rows), key=str.casefold)}
+
+
 # ---------- Inventory ----------
 
 @app.get("/users/{user_id}/inventory")

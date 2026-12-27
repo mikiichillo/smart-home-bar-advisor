@@ -156,6 +156,10 @@ docker compose -f docker-compose.yml up --build -d
 
 ## CLI Usage
 
+At startup the CLI lists the known users and asks which one to use: type a number to pick one, or a new
+name to create a user. To skip the menu, set the `BAR_USER` environment variable, e.g.
+`BAR_USER=michele python3 cli.py`.
+
 Type `help` for the list of commands, or `help <command>` for details.
 
 | Command | Description |
@@ -229,6 +233,7 @@ All endpoints except `/health` require HTTP Basic Auth (`API_USER` / `API_PASSWO
 |---|---|---|---|
 | GET | `/status` | Health of the underlying services | Adapter, Data, Logic |
 | GET | `/ingredients?q=` | Search the ingredient catalogue | Adapter |
+| GET | `/users` | List known users | Data |
 | GET | `/users/{uid}/inventory` | Read the inventory | Data |
 | POST | `/users/{uid}/inventory` | Validate and add ingredients | Adapter, Data |
 | DELETE | `/users/{uid}/inventory/{ingredient}` | Remove an ingredient | Data |
@@ -337,8 +342,7 @@ Set in `.env` (see `.env.example`):
 | `OLLAMA_MODEL` | `qwen3.5:4b` | LLM model used by `ask` (any installed Ollama model works) |
 | `AUDIT_LOG_FILE` | `/logs/requests.jsonl` (set in `docker-compose.yml`) | File where the Process-Centric Service writes the request log. Empty means stdout only. |
 
-The CLI reads `API_URL`, `API_USER`, `API_PASSWORD` and `BAR_USER` (default user) from the environment.
-
+The CLI reads `API_URL`, `API_USER`, `API_PASSWORD` and `BAR_USER` from the environment(`BAR_USER` selects the user and skips the startup menu).
 ---
 
 ## Request Logging

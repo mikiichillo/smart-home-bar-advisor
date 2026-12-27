@@ -209,6 +209,14 @@ async def ingredients(q: str | None = None, _: str = Depends(require_auth)):
                           params={"q": q} if q else None)
 
 
+# ---------- Users ----------
+
+@app.get("/users")
+async def list_users(_: str = Depends(require_auth)):
+    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+        return await call(client, "data", "GET", f"{DATA_URL}/users")
+    
+
 # ---------- Inventory ----------
 
 @app.get("/users/{uid}/inventory")

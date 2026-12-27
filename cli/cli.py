@@ -6,6 +6,7 @@ import cmd
 import inspect
 import json
 import os
+import re
 import shutil
 import textwrap
 from urllib.parse import quote
@@ -17,6 +18,8 @@ AUTH = (os.getenv("API_USER", "admin"), os.getenv("API_PASSWORD", "changeme"))
 
 # order in which commands appear in 'help'
 COMMAND_ORDER = ["inventory", "add", "remove", "ingredients", "prefs", "suggest", "party", "ask", "user", "status", "help", "exit"]
+
+USER_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")  # allowed user names
 
 TIMEOUT = 60  # the first request may be slow: the Adapter downloads the catalog
 ASK_TIMEOUT = 180  # 'ask' also includes loading the LLM model
@@ -215,6 +218,59 @@ class Mixologist(cmd.Cmd):
         print("  Fresh:   " + (", ".join(data["fresh_to_buy"]) or "none"))
         print()
 
+
+    # ----- User selection -----
+
+    def choose_user(self) -> bool:
+        """Show the known users and let the person pick one, or type a new name.
+
+        Returns False if the person quits (Ctrl+D / Ctrl+C) at the prompt.
+        """
+        data = self.api("GET", "/users")
+        if data is None:  # the system is not reachable: start anyway, commands will report the error
+            print(f"Could not load the user list: continuing as '{self.user_id}'.\n")
+            return True
+
+        users = data["users"]
+        print("Who are you?\n")
+        if users:
+            for number, name in enumerate(users, 1):
+                print(f"  {number}) {name}")
+        else:
+            print("  (no users yet)")
+        print("\nType a number to pick a user, or a new name to create one.")
+
+        while True:
+            try:
+                answer = input(f"User [{self.user_id}]: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return False
+
+            if not answer:  # Enter keeps the default
+                break
+            if answer.isdigit():
+                if 1 <= int(answer) <= len(users):
+                    self.user_id = users[int(answer) - 1]
+                    break
+                print("Pick one of the listed numbers, or type a name.")
+                continue
+
+            existing = next((u for u in users if u.casefold() == answer.casefold()), None)
+            if existing:
+                self.user_id = existing
+                break
+            if not USER_NAME_RE.match(answer):
+                print("Names can contain letters, digits, '.', '_' and '-' (max 32 characters).")
+                continue
+            self.user_id = answer
+            print(f"New user '{answer}': it will be saved as soon as you add something.")
+            break
+
+        self._update_prompt()
+        print()
+        return True
+    
     # ----- Status -----
 
     def do_status(self, _):
@@ -377,6 +433,10 @@ class Mixologist(cmd.Cmd):
 
 if __name__ == "__main__":
     try:
-        Mixologist().cmdloop()
+        shell = Mixologist()
+        print(shell.intro)
+        # BAR_USER set in the environment skips the selection menu
+        if "BAR_USER" in os.environ or shell.choose_user():
+            shell.cmdloop(intro="")
     except KeyboardInterrupt:
         print("\nSee you next time!")
